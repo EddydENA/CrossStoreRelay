@@ -215,6 +215,7 @@
     <div class="nav-tab active" data-tab="overview">运行总览</div>
     <div class="nav-tab" data-tab="rules">合作商户与菜品规则</div>
     <div class="nav-tab" data-tab="orders">月度对账与抽成结算</div>
+    <div class="nav-tab" data-tab="report">每日对账推送</div>
   </div>
 
   <div class="container">
@@ -383,6 +384,93 @@
         </table>
       </div>
     </div>
+
+    <!-- Tab 4：每日对账推送 -->
+    <div class="tab-pane" id="tab-report">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>自动日报调度与老板飞书配置</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" id="btnSaveReportCfg">保存推送配置</button>
+            <button class="btn btn-green" id="btnTestBossReport">测试推给老板</button>
+            <button class="btn btn-gray" id="btnPushYesterdayAll">补发昨日全量日报</button>
+          </div>
+        </div>
+        <div class="form-grid2" style="margin-bottom:10px;">
+          <div class="form-row">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="rpEnabled" style="width:auto;" />
+              <b>开启每日自动推送对账单</b>
+            </label>
+          </div>
+          <div class="form-row">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="rpSkipEmpty" style="width:auto;" checked />
+              <span>当日 0 单时自动跳过不打扰</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-grid2">
+          <div class="form-row">
+            <label>每日推送时间（北京时间 UTC+8）</label>
+            <input type="time" id="rpPushTime" value="00:00" />
+          </div>
+          <div class="form-row">
+            <label>系统外链基地址（附带在账单底部，不含密钥）</label>
+            <input type="text" id="rpBaseUrl" placeholder="例如：https://relay.example.com" />
+          </div>
+        </div>
+        <div class="form-grid2">
+          <div class="form-row">
+            <label>飞书自建应用 App ID</label>
+            <input type="text" id="rpFeishuAppId" placeholder="cli_..." />
+          </div>
+          <div class="form-row">
+            <label>飞书自建应用 App Secret（<span id="rpFeishuSecretState">未配置</span>，留空保持原值）</label>
+            <input type="password" id="rpFeishuAppSecret" placeholder="留空不修改已有 Secret" />
+          </div>
+        </div>
+        <div class="form-grid2">
+          <div class="form-row">
+            <label>已绑定老板飞书 open_id（清空后允许新账号重新发「绑定」）</label>
+            <input type="text" id="rpBossOpenId" placeholder="在飞书私聊机器人发「绑定」自动回填" />
+          </div>
+          <div class="form-row">
+            <label>可选：老板飞书群机器人 Webhook</label>
+            <input type="text" id="rpBossWebhook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>可选：全局 WxPusher AppToken（仅商户选用 WxPusher 通道时需要，<span id="rpWxState">未配置</span>）</label>
+          <input type="password" id="rpWxAppToken" placeholder="AT_...（留空保持原值）" />
+        </div>
+        <div style="font-size:12px;color:#64748b;margin-top:6px;">
+          最近自动推送日期：<b id="rpLastAutoDate">暂无</b> ｜ 手机飞书给机器人发送「绑定 / 今日 / 昨日 / 本月 / 上月 / 帮助」即可实时查账。
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>最近 20 条推送记录</h2>
+          <button class="btn btn-gray btn-sm" id="btnRefreshReportLogs">刷新记录</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>时间（北京）</th>
+              <th>接收对象</th>
+              <th>通道</th>
+              <th>账单日期</th>
+              <th>结果</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody id="reportLogsBody">
+            <tr><td colspan="6" style="text-align:center;color:#64748b;">暂无推送记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <!-- 登录弹窗 -->
@@ -474,6 +562,21 @@
         <div style="display:flex;gap:8px;">
           <input type="text" id="rmMerchantToken" placeholder="mch_..." style="flex:1;" />
           <button type="button" class="btn btn-gray btn-sm" id="btnGenMerchToken">随机生成</button>
+        </div>
+      </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>每日对账推送方式（可选）</label>
+          <select id="rmDailyPushType" style="width:100%;">
+            <option value="">不自动推送</option>
+            <option value="pushplus">微信直达（PushPlus Token）</option>
+            <option value="wxpusher">微信推送（WxPusher UID）</option>
+            <option value="webhook">群机器人 Webhook（飞书/企微/钉钉）</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label id="rmDailyPushTargetLabel">推送目标（Token / UID / Webhook）</label>
+          <input type="text" id="rmDailyPushTarget" placeholder="留空不推送" />
         </div>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -592,6 +695,7 @@
           if (target === 'overview') loadOverview();
           if (target === 'rules') loadRules();
           if (target === 'orders') loadOrders();
+          if (target === 'report') loadReportConfig();
         };
       }
 
@@ -659,6 +763,9 @@
           if (r.MerchantToken) {
             html += '<button class="btn btn-green btn-sm" onclick="window.__copyMerchantToken(' + i + ')">复制商户密钥</button>';
           }
+          if (r.DailyPushType && r.DailyPushTarget) {
+            html += '<button class="btn btn-gray btn-sm" onclick="window.__testMerchantReport(\'' + esc(r.TargetStoreId) + '\')">测试日报</button>';
+          }
           html += '<button class="btn btn-sm" onclick="window.__editRule(' + i + ')">编辑</button>';
           html += '<button class="btn btn-red btn-sm" onclick="window.__deleteRule(' + i + ')">删除</button>';
           html += '</div></div>';
@@ -674,7 +781,10 @@
           html += '<b>月结抽成方式：</b><span style="color:#1d4ed8;font-weight:bold;">' + esc(commText) + '</span><br/>';
           html += '<b>约定配送方式：</b><span>' + esc(r.DeliveryMethod || '商户配送') + '</span><br/>';
           var tokMask = r.MerchantToken ? (esc(String(r.MerchantToken).slice(0, 8)) + '****') : '未单独配置';
-          html += '<b>专属接入密钥：</b><code>' + tokMask + '</code>';
+          html += '<b>专属接入密钥：</b><code>' + tokMask + '</code><br/>';
+          var pushMap = { pushplus: '微信直达(PushPlus)', wxpusher: '微信(WxPusher)', webhook: '群 Webhook' };
+          var pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) + '（已配置）' : '未开启';
+          html += '<b>每日对账推送：</b><span>' + esc(pushText) + '</span>';
           html += '</div></div>';
         }
         box.innerHTML = html;
@@ -704,6 +814,17 @@
       }
       document.getElementById('rmDeliveryPreset').onchange = syncRuleModalDeliveryUi;
 
+      function syncRuleModalPushUi() {
+        var t = document.getElementById('rmDailyPushType').value;
+        var lbl = document.getElementById('rmDailyPushTargetLabel');
+        var inp = document.getElementById('rmDailyPushTarget');
+        if (t === 'pushplus') { lbl.textContent = 'PushPlus Token'; inp.disabled = false; inp.placeholder = '输入商户 PushPlus Token'; }
+        else if (t === 'wxpusher') { lbl.textContent = 'WxPusher UID'; inp.disabled = false; inp.placeholder = 'UID_...'; }
+        else if (t === 'webhook') { lbl.textContent = '群机器人 Webhook 地址'; inp.disabled = false; inp.placeholder = 'https://...'; }
+        else { lbl.textContent = '推送目标（未开启）'; inp.disabled = true; inp.placeholder = '请先选择推送方式'; }
+      }
+      document.getElementById('rmDailyPushType').onchange = syncRuleModalPushUi;
+
       function openRuleModal(idx) {
         editingIndex = idx;
         var r = idx >= 0 ? rulesState[idx] : {
@@ -728,6 +849,9 @@
           ? (r.CommissionPerOrderYuan !== undefined ? r.CommissionPerOrderYuan : 0)
           : (r.CommissionRate !== undefined ? r.CommissionRate : 0);
         document.getElementById('rmMerchantToken').value = r.MerchantToken || '';
+        document.getElementById('rmDailyPushType').value = r.DailyPushType || '';
+        document.getElementById('rmDailyPushTarget').value = r.DailyPushTarget || '';
+        syncRuleModalPushUi();
         var dm = String(r.DeliveryMethod || '商户配送').trim();
         if (DELIVERY_PRESETS.indexOf(dm) >= 0) {
           document.getElementById('rmDeliveryPreset').value = dm;
@@ -813,7 +937,9 @@
             }
             return preset || '商户配送';
           })(),
-          MerchantToken: document.getElementById('rmMerchantToken').value.trim()
+          MerchantToken: document.getElementById('rmMerchantToken').value.trim(),
+          DailyPushType: document.getElementById('rmDailyPushType').value || '',
+          DailyPushTarget: document.getElementById('rmDailyPushTarget').value.trim()
         };
         if (editingIndex >= 0) rulesState[editingIndex] = rule;
         else rulesState.push(rule);
@@ -1142,6 +1268,117 @@
         document.body.appendChild(form);
         form.submit();
         document.body.removeChild(form);
+      };
+
+      // 每日对账推送配置与记录
+      function renderReportLogs(logs) {
+        var tb = document.getElementById('reportLogsBody');
+        var list = Array.isArray(logs) ? logs : [];
+        if (list.length === 0) {
+          tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无推送记录</td></tr>';
+          return;
+        }
+        var chMap = { feishu_app: '飞书私聊', webhook: '群 Webhook', pushplus: 'PushPlus', wxpusher: 'WxPusher', all: '全通道' };
+        tb.innerHTML = list.map(function (r) {
+          var badge = r.ok ? '<span class="badge badge-online">成功</span>' : '<span class="badge badge-offline">失败</span>';
+          return '<tr>' +
+            '<td>' + esc(r.time || '') + '</td>' +
+            '<td>' + esc(r.target_name || r.target_type || '') + '</td>' +
+            '<td>' + esc(chMap[r.channel] || r.channel || '') + '</td>' +
+            '<td>' + esc(r.date_label || '') + '</td>' +
+            '<td>' + badge + '</td>' +
+            '<td>' + esc(r.detail || '') + '</td>' +
+            '</tr>';
+        }).join('');
+      }
+
+      function applyReportCfgView(data) {
+        document.getElementById('rpEnabled').checked = Boolean(data.enabled);
+        document.getElementById('rpSkipEmpty').checked = data.skip_empty !== false;
+        document.getElementById('rpPushTime').value = data.push_time || '00:00';
+        document.getElementById('rpBaseUrl').value = data.public_base_url || '';
+        document.getElementById('rpFeishuAppId').value = data.feishu_app_id || '';
+        document.getElementById('rpFeishuAppSecret').value = '';
+        document.getElementById('rpFeishuSecretState').textContent = data.has_feishu_secret ? '已配置' : '未配置';
+        document.getElementById('rpBossOpenId').value = data.feishu_boss_open_id || '';
+        document.getElementById('rpBossWebhook').value = data.feishu_boss_webhook || '';
+        document.getElementById('rpWxAppToken').value = '';
+        document.getElementById('rpWxState').textContent = data.has_wxpusher_token ? '已配置' : '未配置';
+        document.getElementById('rpLastAutoDate').textContent = data.last_auto_date || '暂无';
+        renderReportLogs(data.logs || []);
+      }
+
+      function loadReportConfig() {
+        apiFetch('/api/admin/daily-report/config').then(applyReportCfgView).catch(function () {});
+      }
+
+      document.getElementById('btnSaveReportCfg').onclick = function () {
+        var payload = {
+          enabled: document.getElementById('rpEnabled').checked,
+          skip_empty: document.getElementById('rpSkipEmpty').checked,
+          push_time: document.getElementById('rpPushTime').value || '00:00',
+          public_base_url: document.getElementById('rpBaseUrl').value.trim(),
+          feishu_app_id: document.getElementById('rpFeishuAppId').value.trim(),
+          feishu_boss_open_id: document.getElementById('rpBossOpenId').value.trim(),
+          feishu_boss_webhook: document.getElementById('rpBossWebhook').value.trim()
+        };
+        var sec = document.getElementById('rpFeishuAppSecret').value.trim();
+        if (sec) payload.feishu_app_secret = sec;
+        var wx = document.getElementById('rpWxAppToken').value.trim();
+        if (wx) payload.wxpusher_app_token = wx;
+        apiFetch('/api/admin/daily-report/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (data) {
+          applyReportCfgView(data);
+          toast('已保存每日对账推送配置');
+        }).catch(function (err) {
+          alert('保存失败：' + err.message);
+        });
+      };
+
+      document.getElementById('btnTestBossReport').onclick = function () {
+        apiFetch('/api/admin/daily-report/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ only_boss: true, is_test: true })
+        }).then(function (data) {
+          renderReportLogs(data.logs || []);
+          if (data.ok) toast('测试日报已推给老板');
+          else alert('测试推送未完全成功：' + (data.error || JSON.stringify(data.results)));
+        }).catch(function (err) {
+          alert('测试失败：' + err.message);
+        });
+      };
+
+      document.getElementById('btnPushYesterdayAll').onclick = function () {
+        if (!confirm('确定立即向老板和所有已配置的商户补发昨日全量日报？')) return;
+        apiFetch('/api/admin/daily-report/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ only_boss: false, is_test: false })
+        }).then(function (data) {
+          renderReportLogs(data.logs || []);
+          alert(data.ok ? '补发完成！日期：' + data.date : '部分通道失败，请查看下方推送记录');
+        }).catch(function (err) {
+          alert('补发失败：' + err.message);
+        });
+      };
+
+      document.getElementById('btnRefreshReportLogs').onclick = loadReportConfig;
+
+      window.__testMerchantReport = function (storeId) {
+        apiFetch('/api/admin/daily-report/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ store_id: storeId, is_test: true })
+        }).then(function (data) {
+          if (data.ok) toast('已向商户发送测试日报');
+          else alert('商户测试推送失败：' + (data.error || (data.results && data.results[0] && data.results[0].error) || '未知错误'));
+        }).catch(function (err) {
+          alert('商户测试失败：' + err.message);
+        });
       };
 
       // 登录与退出

@@ -1,0 +1,813 @@
+/**
+ * 跨店点单每日对账自动推送与多通道发送引擎（零外部 npm 依赖）
+ * 支持通道：
+ *   1. 飞书企业自建应用私聊（App ID + App Secret -> tenant_access_token -> open_id）
+ *   2. 群机器人 Webhook（自动识别飞书 / 企业微信 / 钉钉，或通用 JSON）
+ *   3. PushPlus 微信直达推送（商户侧零公众号门槛）
+ *   4. WxPusher 微信推送（全局 AppToken + 商户 UID）
+ * 持久化文件：
+ *   - data/report_config.json       ：推送配置与密钥
+ *   - data/daily_report_state.json  ：最近自动推送日期与最近 20 条推送记录
+ */
+
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const { URL } = require('url');
+
+const BJ_OFFSET_MS = 8 * 3600 * 1000;
+const MAX_PUSH_LOGS = 20;
+const DEFAULT_PUSH_TIME = '00:00';
+const DEFAULT_TIMEOUT_MS = 10000;
+
+function pad2(n) {
+  return n < 10 ? '0' + n : '' + n;
+}
+
+/** 固定北京时间（UTC+8）日期时间拆分 */
+function getBeijingNowParts(nowMs) {
+  const ms = typeof nowMs === 'number' ? nowMs : Date.now();
+  const bj = new Date(ms + BJ_OFFSET_MS);
+  const y = bj.getUTCFullYear();
+  const m = bj.getUTCMonth() + 1;
+  const d = bj.getUTCDate();
+  const hh = bj.getUTCHours();
+  const mm = bj.getUTCMinutes();
+  const ss = bj.getUTCSeconds();
+
+  const prev = new Date(ms + BJ_OFFSET_MS - 24 * 3600 * 1000);
+  const py = prev.getUTCFullYear();
+  const pm = prev.getUTCMonth() + 1;
+  const pd = prev.getUTCDate();
+
+  let lmy = y;
+  let lmm = m - 1;
+  if (lmm <= 0) {
+    lmm = 12;
+    lmy = y - 1;
+  }
+
+  return {
+    dateStr: `${y}-${pad2(m)}-${pad2(d)}`,
+    timeStr: `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`,
+    hhmm: `${pad2(hh)}:${pad2(mm)}`,
+    dateTimeStr: `${y}-${pad2(m)}-${pad2(d)} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`,
+    monthStr: `${y}-${pad2(m)}`,
+    prevDateStr: `${py}-${pad2(pm)}-${pad2(pd)}`,
+    prevMonthStr: `${py}-${pad2(pm)}`,
+    lastMonthStr: `${lmy}-${pad2(lmm)}`
+  };
+}
+
+/** 规范化推送时间 HH:mm */
+function normalizePushTime(val) {
+  const s = String(val || '').trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m) return DEFAULT_PUSH_TIME;
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return DEFAULT_PUSH_TIME;
+  return `${pad2(hh)}:${pad2(mm)}`;
+}
+
+/** 规范化外部访问基地址（去除末尾斜杠） */
+function normalizeBaseUrl(val) {
+  const s = String(val || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) return '';
+  return s;
+}
+
+/** 校验 http/https URL */
+function isValidHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 格式化分值为元（保留 2 位小数） */
+function fenToYuan(fen) {
+  return (Math.round(Number(fen || 0)) / 100).toFixed(2);
+}
+
+/** 发起 HTTP/HTTPS JSON 请求 */
+function postJson(rawUrl, bodyObj, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch (err) {
+      reject(new Error('目标 URL 无效'));
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      reject(new Error('仅支持 http/https 协议'));
+      return;
+    }
+    const payload = Buffer.from(JSON.stringify(bodyObj || {}), 'utf8');
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.request({
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: 'POST',
+      headers: Object.assign({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': payload.length
+      }, headers || {})
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try {
+          json = text ? JSON.parse(text) : {};
+        } catch (e) {
+          json = null;
+        }
+        resolve({ status: res.statusCode || 0, text, json });
+      });
+    });
+    req.setTimeout(timeoutMs || DEFAULT_TIMEOUT_MS, () => {
+      req.destroy(new Error('请求超时'));
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+/** 构造商户端无密钥只读查看链接 */
+function buildMerchantViewUrl(publicBaseUrl, storeId) {
+  const base = normalizeBaseUrl(publicBaseUrl);
+  if (!base || !storeId) return '';
+  return `${base}/merchant?store_id=${encodeURIComponent(storeId)}`;
+}
+
+/** 构造老板后台链接（不携带任何密钥） */
+function buildAdminViewUrl(publicBaseUrl) {
+  const base = normalizeBaseUrl(publicBaseUrl);
+  if (!base) return '';
+  return `${base}/admin`;
+}
+
+/** 获取热销 Top 3 文本行 */
+function formatTopDishes(dishStats, limit) {
+  const list = Array.isArray(dishStats) ? dishStats.slice(0, limit || 3) : [];
+  if (list.length === 0) return '暂无已接单菜品';
+  return list.map((d, i) => `${i + 1}. ${d.name}（${d.qty}份 / ¥${fenToYuan(d.amount_fen)}）`).join('\n');
+}
+
+/** 构建老板全店对账报告纯文本（支持日报/月报/今日实时） */
+function buildBossReportText(opts) {
+  const brand = opts.brandName || '跨店点单';
+  const title = opts.title || '每日对账日报';
+  const periodLabel = opts.periodLabel || '';
+  const summary = opts.summary || {};
+  const settlement = opts.settlement || { by_merchant: [], totals: {} };
+  const totals = settlement.totals || {};
+  const lines = [
+    `【${brand} · ${title}】`,
+    `统计周期：${periodLabel}`,
+    `总单量：${summary.total_count || 0} 笔（已接 ${summary.accepted_count || 0} / 待接 ${summary.pending_count || 0} / 拒单 ${summary.rejected_count || 0} / 取消 ${summary.cancelled_count || 0}）`,
+    `已接单成交额：¥${fenToYuan(totals.gross_amount_fen !== undefined ? totals.gross_amount_fen : summary.accepted_amount_fen)}`,
+    `应收抽成合计：¥${fenToYuan(totals.commission_amount_fen || 0)}`,
+    `抽成后应结商户：¥${fenToYuan(totals.net_settlement_fen || 0)}`
+  ];
+
+  const byMerchant = Array.isArray(settlement.by_merchant) ? settlement.by_merchant : [];
+  if (byMerchant.length > 0) {
+    lines.push('--- 分商户明细 ---');
+    for (const m of byMerchant) {
+      lines.push(
+        `• ${m.merchant_name}：${m.accepted_count}笔 | 成交 ¥${fenToYuan(m.gross_amount_fen)} | 抽成 ${m.commission_label || '0%'}（-¥${fenToYuan(m.commission_amount_fen)}）| 实结 ¥${fenToYuan(m.net_settlement_fen)}`
+      );
+    }
+  }
+
+  if (Array.isArray(opts.dishStats) && opts.dishStats.length > 0) {
+    lines.push('--- 热销 Top 3 ---');
+    lines.push(formatTopDishes(opts.dishStats, 3));
+  }
+
+  const adminUrl = buildAdminViewUrl(opts.publicBaseUrl);
+  if (adminUrl) {
+    lines.push(`总控后台：${adminUrl}`);
+  }
+  return lines.join('\n');
+}
+
+/** 构建单个合作商户每日对账文本（含本月累计实结与无密钥只读链接） */
+function buildMerchantReportText(opts) {
+  const brand = opts.brandName || '跨店点单';
+  const merchantName = opts.merchantName || opts.storeId || '合作商户';
+  const dateLabel = opts.dateLabel || '';
+  const summary = opts.summary || {};
+  const dayStl = opts.daySettlement || {};
+  const monthStl = opts.monthSettlement || {};
+  const lines = [
+    `【${brand} · ${merchantName} 每日对账单】`,
+    `账单日期：${dateLabel}`,
+    `昨日订单：已接 ${summary.accepted_count || 0} 笔 / 拒单 ${summary.rejected_count || 0} 笔 / 取消 ${summary.cancelled_count || 0} 笔`,
+    `昨日成交额：¥${fenToYuan(dayStl.gross_amount_fen !== undefined ? dayStl.gross_amount_fen : summary.accepted_amount_fen)}`,
+    `昨日抽成扣除：-¥${fenToYuan(dayStl.commission_amount_fen || 0)}${dayStl.commission_label ? '（' + dayStl.commission_label + '）' : ''}`,
+    `昨日实结金额：¥${fenToYuan(dayStl.net_settlement_fen || 0)}`,
+    '--- 本月累计 ---',
+    `本月已接单：${monthStl.accepted_count || 0} 笔 | 成交 ¥${fenToYuan(monthStl.gross_amount_fen || 0)} | 累计实结 ¥${fenToYuan(monthStl.net_settlement_fen || 0)}`
+  ];
+
+  if (Array.isArray(opts.dishStats) && opts.dishStats.length > 0) {
+    lines.push('--- 热销 Top 3 ---');
+    lines.push(formatTopDishes(opts.dishStats, 3));
+  }
+
+  const mUrl = buildMerchantViewUrl(opts.publicBaseUrl, opts.storeId);
+  if (mUrl) {
+    lines.push(`查看明细/导出对账表：${mUrl}`);
+  }
+  return lines.join('\n');
+}
+
+/** 创建每日对账推送控制器 */
+function createDailyReportManager(deps) {
+  const configPath = deps.configPath;
+  const statePath = deps.statePath;
+  const writeAtomicFsync = deps.writeAtomicFsync;
+  const ensureDataDir = deps.ensureDataDir;
+  const getRules = deps.getRules;
+  const queryOrders = deps.queryOrders;
+  const buildSettlementSummary = deps.buildSettlementSummary;
+  const buildDishStats = deps.buildDishStats;
+  const log = deps.log || (() => {});
+  const brandName = deps.brandName || '跨店点单';
+  const defaultPublicBaseUrl = normalizeBaseUrl(deps.defaultPublicBaseUrl || '');
+
+  // 可覆盖的第三方 API 地址（供本地自动化测试注入模拟服务）
+  const endpoints = Object.assign({
+    feishuTokenUrl: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
+    feishuSendMsgUrl: 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id',
+    pushplusUrl: 'https://www.pushplus.plus/send',
+    wxpusherUrl: 'https://wxpusher.zjiecode.com/api/send/message'
+  }, deps.endpoints || {});
+
+  // tenant_access_token 内存缓存
+  const tokenCache = { appId: '', token: '', expireAtMs: 0 };
+
+  function defaultConfig() {
+    return {
+      enabled: false,
+      push_time: DEFAULT_PUSH_TIME,
+      skip_empty: true,
+      public_base_url: defaultPublicBaseUrl,
+      feishu_app_id: '',
+      feishu_app_secret: '',
+      feishu_boss_open_id: '',
+      feishu_boss_webhook: '',
+      wxpusher_app_token: ''
+    };
+  }
+
+  function loadReportConfig() {
+    ensureDataDir();
+    const base = defaultConfig();
+    if (!fs.existsSync(configPath)) return base;
+    try {
+      const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        return {
+          enabled: Boolean(raw.enabled),
+          push_time: normalizePushTime(raw.push_time),
+          skip_empty: raw.skip_empty !== false,
+          public_base_url: raw.public_base_url !== undefined ? normalizeBaseUrl(raw.public_base_url) : base.public_base_url,
+          feishu_app_id: String(raw.feishu_app_id || '').trim(),
+          feishu_app_secret: String(raw.feishu_app_secret || '').trim(),
+          feishu_boss_open_id: String(raw.feishu_boss_open_id || '').trim(),
+          feishu_boss_webhook: String(raw.feishu_boss_webhook || '').trim(),
+          wxpusher_app_token: String(raw.wxpusher_app_token || '').trim()
+        };
+      }
+    } catch (err) {
+      log('WARN', `读取 report_config.json 失败，使用默认配置: ${err.message}`);
+    }
+    return base;
+  }
+
+  function saveReportConfig(nextCfg) {
+    ensureDataDir();
+    writeAtomicFsync(configPath, JSON.stringify(nextCfg, null, 2));
+    // 如 App ID 或 Secret 发生变化，清空 token 缓存
+    tokenCache.appId = '';
+    tokenCache.token = '';
+    tokenCache.expireAtMs = 0;
+  }
+
+  function loadState() {
+    ensureDataDir();
+    if (!fs.existsSync(statePath)) return { last_auto_date: '', logs: [] };
+    try {
+      const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      return {
+        last_auto_date: raw && raw.last_auto_date ? String(raw.last_auto_date) : '',
+        logs: raw && Array.isArray(raw.logs) ? raw.logs.slice(0, MAX_PUSH_LOGS) : []
+      };
+    } catch (err) {
+      log('WARN', `读取 daily_report_state.json 失败，已重置状态: ${err.message}`);
+      return { last_auto_date: '', logs: [] };
+    }
+  }
+
+  function saveState(st) {
+    ensureDataDir();
+    const clean = {
+      last_auto_date: st.last_auto_date || '',
+      logs: Array.isArray(st.logs) ? st.logs.slice(0, MAX_PUSH_LOGS) : []
+    };
+    writeAtomicFsync(statePath, JSON.stringify(clean, null, 2));
+  }
+
+  let reportConfig = loadReportConfig();
+  let state = loadState();
+  let tickRunning = false;
+
+  function getPublicConfigView() {
+    return {
+      enabled: Boolean(reportConfig.enabled),
+      push_time: reportConfig.push_time,
+      skip_empty: reportConfig.skip_empty !== false,
+      public_base_url: reportConfig.public_base_url || '',
+      feishu_app_id: reportConfig.feishu_app_id || '',
+      has_feishu_secret: Boolean(reportConfig.feishu_app_secret),
+      feishu_boss_open_id: reportConfig.feishu_boss_open_id || '',
+      feishu_boss_webhook: reportConfig.feishu_boss_webhook || '',
+      has_wxpusher_token: Boolean(reportConfig.wxpusher_app_token),
+      last_auto_date: state.last_auto_date || '',
+      logs: state.logs.slice(0, MAX_PUSH_LOGS)
+    };
+  }
+
+  /** 更新配置（密钥字段留空时保留原值，传入 clear_* 标志可显式清空） */
+  function updateConfig(patch) {
+    if (!patch || typeof patch !== 'object') {
+      throw new Error('配置参数无效');
+    }
+    const next = Object.assign({}, reportConfig);
+    if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
+    if (patch.push_time !== undefined) next.push_time = normalizePushTime(patch.push_time);
+    if (patch.skip_empty !== undefined) next.skip_empty = Boolean(patch.skip_empty);
+    if (patch.public_base_url !== undefined) {
+      const rawUrl = String(patch.public_base_url || '').trim();
+      next.public_base_url = rawUrl ? normalizeBaseUrl(rawUrl) : '';
+      if (rawUrl && !next.public_base_url) throw new Error('外链基地址必须以 http:// 或 https:// 开头');
+    }
+    if (patch.feishu_app_id !== undefined) next.feishu_app_id = String(patch.feishu_app_id || '').trim();
+    if (patch.clear_feishu_secret) {
+      next.feishu_app_secret = '';
+    } else if (typeof patch.feishu_app_secret === 'string' && patch.feishu_app_secret.trim()) {
+      next.feishu_app_secret = patch.feishu_app_secret.trim();
+    }
+    if (patch.feishu_boss_open_id !== undefined) next.feishu_boss_open_id = String(patch.feishu_boss_open_id || '').trim();
+    if (patch.feishu_boss_webhook !== undefined) {
+      const wh = String(patch.feishu_boss_webhook || '').trim();
+      if (wh && !isValidHttpUrl(wh)) throw new Error('飞书群 Webhook 地址必须以 http:// 或 https:// 开头');
+      next.feishu_boss_webhook = wh;
+    }
+    if (patch.clear_wxpusher_token) {
+      next.wxpusher_app_token = '';
+    } else if (typeof patch.wxpusher_app_token === 'string' && patch.wxpusher_app_token.trim()) {
+      next.wxpusher_app_token = patch.wxpusher_app_token.trim();
+    }
+
+    reportConfig = next;
+    saveReportConfig(reportConfig);
+    return getPublicConfigView();
+  }
+
+  /** 绑定老板飞书 open_id（仅允许首次绑定或本人重绑，防他人抢绑） */
+  function bindBossOpenId(openId, forceOverwrite) {
+    const clean = String(openId || '').trim();
+    if (!clean || !/^ou_[a-zA-Z0-9]+$/.test(clean) && clean.length < 6) {
+      return { ok: false, error: '无效的飞书 open_id' };
+    }
+    if (reportConfig.feishu_boss_open_id && reportConfig.feishu_boss_open_id !== clean && !forceOverwrite) {
+      return {
+        ok: false,
+        code: 'ALREADY_BOUND',
+        error: '系统已绑定其他老板账号。如需更换，请先在总控后台「每日对账推送」中清空原 open_id。'
+      };
+    }
+    const alreadySame = reportConfig.feishu_boss_open_id === clean;
+    reportConfig.feishu_boss_open_id = clean;
+    saveReportConfig(reportConfig);
+    return { ok: true, already_bound_same: alreadySame, open_id: clean };
+  }
+
+  /** 获取并缓存飞书 tenant_access_token */
+  async function getFeishuTenantToken(appId, appSecret) {
+    if (!appId || !appSecret) throw new Error('未配置飞书 App ID 或 App Secret');
+    const now = Date.now();
+    if (tokenCache.appId === appId && tokenCache.token && now < tokenCache.expireAtMs - 5 * 60 * 1000) {
+      return tokenCache.token;
+    }
+    const resp = await postJson(endpoints.feishuTokenUrl, {
+      app_id: appId,
+      app_secret: appSecret
+    });
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300 || j.code !== 0 || !j.tenant_access_token) {
+      throw new Error(`获取飞书 token 失败: ${j.msg || ('HTTP ' + resp.status)}`);
+    }
+    const expireSec = Math.max(60, Number(j.expire || 7200));
+    tokenCache.appId = appId;
+    tokenCache.token = String(j.tenant_access_token);
+    tokenCache.expireAtMs = now + expireSec * 1000;
+    return tokenCache.token;
+  }
+
+  /** 飞书企业自建应用私聊发送纯文本 */
+  async function sendFeishuAppText(appId, appSecret, openId, text) {
+    if (!openId) throw new Error('未绑定老板飞书 open_id');
+    const token = await getFeishuTenantToken(appId, appSecret);
+    const resp = await postJson(
+      endpoints.feishuSendMsgUrl,
+      {
+        receive_id: openId,
+        msg_type: 'text',
+        content: JSON.stringify({ text: String(text || '') })
+      },
+      { Authorization: `Bearer ${token}` }
+    );
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300 || j.code !== 0) {
+      throw new Error(`飞书私聊发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
+    }
+    return { message_id: (j.data && j.data.message_id) || '' };
+  }
+
+  /** 群机器人 Webhook 发送纯文本（兼容飞书 / 企微 / 钉钉） */
+  async function sendWebhookText(webhookUrl, title, text) {
+    if (!isValidHttpUrl(webhookUrl)) throw new Error('Webhook 地址无效');
+    const lower = String(webhookUrl).toLowerCase();
+    const content = title ? `${title}\n${text}` : String(text || '');
+    let body;
+    if (lower.indexOf('feishu') >= 0 || lower.indexOf('larksuite') >= 0) {
+      body = { msg_type: 'text', content: { text: content } };
+    } else if (lower.indexOf('qyapi.weixin.qq.com') >= 0 || lower.indexOf('dingtalk.com') >= 0) {
+      body = { msgtype: 'text', text: { content: content } };
+    } else {
+      body = { msg_type: 'text', title: title || '', text: String(text || '') };
+    }
+    const resp = await postJson(webhookUrl, body);
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`Webhook 发送失败: HTTP ${resp.status}`);
+    }
+    if (j.code !== undefined && j.code !== 0 && j.StatusCode !== 0) {
+      throw new Error(`Webhook 返回错误: ${j.msg || j.errmsg || j.code}`);
+    }
+    if (j.errcode !== undefined && j.errcode !== 0) {
+      throw new Error(`Webhook 返回错误: ${j.errmsg || j.errcode}`);
+    }
+    return { status: resp.status };
+  }
+
+  /** PushPlus 微信直达推送 */
+  async function sendPushPlus(token, title, text) {
+    if (!token) throw new Error('未填写 PushPlus Token');
+    const resp = await postJson(endpoints.pushplusUrl, {
+      token: String(token).trim(),
+      title: String(title || '每日对账单').slice(0, 80),
+      content: String(text || ''),
+      template: 'txt'
+    });
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300 || (j.code !== undefined && j.code !== 200)) {
+      throw new Error(`PushPlus 发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
+    }
+    return { code: j.code || 200 };
+  }
+
+  /** WxPusher 微信推送 */
+  async function sendWxPusher(appToken, uid, title, text) {
+    if (!appToken) throw new Error('未在后台配置全局 WxPusher AppToken');
+    if (!uid) throw new Error('未填写商户 WxPusher UID');
+    const resp = await postJson(endpoints.wxpusherUrl, {
+      appToken: String(appToken).trim(),
+      summary: String(title || '每日对账单').slice(0, 60),
+      content: String(text || ''),
+      contentType: 1,
+      uids: [String(uid).trim()]
+    });
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300 || (j.code !== undefined && j.code !== 1000)) {
+      throw new Error(`WxPusher 发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
+    }
+    return { code: j.code || 1000 };
+  }
+
+  function appendPushLog(entry) {
+    const rec = {
+      time: getBeijingNowParts().dateTimeStr,
+      target_type: entry.target_type || '',
+      target_name: entry.target_name || '',
+      channel: entry.channel || '',
+      date_label: entry.date_label || '',
+      ok: Boolean(entry.ok),
+      detail: String(entry.detail || '').slice(0, 120)
+    };
+    state.logs.unshift(rec);
+    if (state.logs.length > MAX_PUSH_LOGS) state.logs.length = MAX_PUSH_LOGS;
+    saveState(state);
+    return rec;
+  }
+
+  /** 生成老板端指定周期的对账报告文本（供飞书查账机器人与日报复用） */
+  function buildBossQueryReport(preset) {
+    const bj = getBeijingNowParts();
+    const p = String(preset || 'today').trim().toLowerCase();
+    const params = new URLSearchParams();
+    let title = '实时对账快报';
+    let periodLabel = bj.dateStr;
+
+    if (p === 'yesterday' || p === '昨日' || p === '昨天') {
+      params.set('from', bj.prevDateStr);
+      params.set('to', bj.prevDateStr);
+      title = '昨日对账日报';
+      periodLabel = bj.prevDateStr;
+    } else if (p === 'month' || p === '本月') {
+      params.set('month', bj.monthStr);
+      title = '本月累计对账';
+      periodLabel = `${bj.monthStr}（截至今日）`;
+    } else if (p === 'last_month' || p === '上月') {
+      params.set('month', bj.lastMonthStr);
+      title = '上月结账对账单';
+      periodLabel = bj.lastMonthStr;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(p)) {
+      params.set('from', p);
+      params.set('to', p);
+      title = '每日对账日报';
+      periodLabel = p;
+    } else {
+      params.set('from', bj.dateStr);
+      params.set('to', bj.dateStr);
+      title = '今日实时快报';
+      periodLabel = `${bj.dateStr}（实时）`;
+    }
+
+    const qRes = queryOrders(params);
+    const stl = buildSettlementSummary(qRes.orders, null);
+    const dishes = buildDishStats(qRes.orders);
+    const text = buildBossReportText({
+      brandName,
+      title,
+      periodLabel,
+      summary: qRes.summary,
+      settlement: stl,
+      dishStats: dishes,
+      publicBaseUrl: reportConfig.public_base_url
+    });
+    return { periodLabel, summary: qRes.summary, settlement: stl, text };
+  }
+
+  /** 向单个商户发送指定日期对账单 */
+  async function sendMerchantDailyReport(rule, dateStr, isTest) {
+    const pushType = String(rule.DailyPushType || '').trim().toLowerCase();
+    const pushTarget = String(rule.DailyPushTarget || '').trim();
+    if (!pushType || !pushTarget) {
+      return { ok: false, skipped: true, reason: '未配置推送方式或目标' };
+    }
+
+    const monthStr = String(dateStr).slice(0, 7);
+    const dayRes = queryOrders(new URLSearchParams({ from: dateStr, to: dateStr, merchant: rule.TargetStoreId }));
+    if (!isTest && reportConfig.skip_empty && dayRes.summary.total_count === 0) {
+      appendPushLog({
+        target_type: 'merchant',
+        target_name: rule.MerchantName,
+        channel: pushType,
+        date_label: dateStr,
+        ok: true,
+        detail: '当日无单，已跳过'
+      });
+      return { ok: true, skipped: true, reason: '当日无单，已跳过' };
+    }
+
+    const dayStlAll = buildSettlementSummary(dayRes.orders, null);
+    const dayStl = dayStlAll.by_merchant[0] || {};
+    const monthRes = queryOrders(new URLSearchParams({ month: monthStr, merchant: rule.TargetStoreId }));
+    const monthStlAll = buildSettlementSummary(monthRes.orders, null);
+    const monthStl = monthStlAll.by_merchant[0] || {};
+    const dishes = buildDishStats(dayRes.orders);
+    const title = isTest
+      ? `[测试] ${brandName} · ${rule.MerchantName} 对账单`
+      : `${brandName} · ${rule.MerchantName} 每日对账单（${dateStr}）`;
+    const text = buildMerchantReportText({
+      brandName,
+      merchantName: rule.MerchantName,
+      storeId: rule.TargetStoreId,
+      dateLabel: dateStr,
+      summary: dayRes.summary,
+      daySettlement: dayStl,
+      monthSettlement: monthStl,
+      dishStats: dishes,
+      publicBaseUrl: reportConfig.public_base_url
+    });
+
+    try {
+      if (pushType === 'pushplus') {
+        await sendPushPlus(pushTarget, title, text);
+      } else if (pushType === 'wxpusher') {
+        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text);
+      } else if (pushType === 'webhook') {
+        await sendWebhookText(pushTarget, title, text);
+      } else {
+        throw new Error(`不支持的推送方式: ${pushType}`);
+      }
+      appendPushLog({
+        target_type: 'merchant',
+        target_name: rule.MerchantName,
+        channel: pushType,
+        date_label: dateStr,
+        ok: true,
+        detail: isTest ? '测试推送成功' : '推送成功'
+      });
+      return { ok: true, channel: pushType };
+    } catch (err) {
+      appendPushLog({
+        target_type: 'merchant',
+        target_name: rule.MerchantName,
+        channel: pushType,
+        date_label: dateStr,
+        ok: false,
+        detail: err.message
+      });
+      return { ok: false, channel: pushType, error: err.message };
+    }
+  }
+
+  /** 执行一次老板 + 商户的日报推送 */
+  async function triggerDailyReport(opts) {
+    const options = opts || {};
+    const bj = getBeijingNowParts();
+    const dateStr = options.dateStr || bj.prevDateStr;
+    const isTest = Boolean(options.isTest);
+    const results = [];
+
+    // 1. 仅测试指定商户
+    if (options.onlyStoreId) {
+      const rule = getRules().find((r) => r.TargetStoreId === options.onlyStoreId);
+      if (!rule) return { ok: false, error: '未找到指定合作商户', results: [] };
+      const res = await sendMerchantDailyReport(rule, dateStr, isTest);
+      results.push(Object.assign({ target: rule.MerchantName, type: 'merchant' }, res));
+      return { ok: res.ok, date: dateStr, results };
+    }
+
+    // 2. 老板全店报告
+    const dayQuery = queryOrders(new URLSearchParams({ from: dateStr, to: dateStr }));
+    const emptyBoss = !isTest && reportConfig.skip_empty && dayQuery.summary.total_count === 0;
+    const bossReport = buildBossQueryReport(dateStr);
+    const bossTitle = isTest
+      ? `[测试] ${brandName} · 对账日报（${dateStr}）`
+      : `${brandName} · 每日对账日报（${dateStr}）`;
+
+    if (emptyBoss) {
+      appendPushLog({
+        target_type: 'boss',
+        target_name: '老板',
+        channel: 'all',
+        date_label: dateStr,
+        ok: true,
+        detail: '当日无单，已跳过'
+      });
+      results.push({ target: '老板', type: 'boss', ok: true, skipped: true, reason: '当日无单，已跳过' });
+    } else {
+      let bossSentAny = false;
+      if (reportConfig.feishu_app_id && reportConfig.feishu_app_secret && reportConfig.feishu_boss_open_id) {
+        bossSentAny = true;
+        try {
+          await sendFeishuAppText(
+            reportConfig.feishu_app_id,
+            reportConfig.feishu_app_secret,
+            reportConfig.feishu_boss_open_id,
+            (isTest ? '【测试推送】\n' : '') + bossReport.text
+          );
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板（飞书私聊）',
+            channel: 'feishu_app',
+            date_label: dateStr,
+            ok: true,
+            detail: isTest ? '测试推送成功' : '推送成功'
+          });
+          results.push({ target: '老板（飞书私聊）', type: 'boss', channel: 'feishu_app', ok: true });
+        } catch (err) {
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板（飞书私聊）',
+            channel: 'feishu_app',
+            date_label: dateStr,
+            ok: false,
+            detail: err.message
+          });
+          results.push({ target: '老板（飞书私聊）', type: 'boss', channel: 'feishu_app', ok: false, error: err.message });
+        }
+      }
+      if (reportConfig.feishu_boss_webhook) {
+        bossSentAny = true;
+        try {
+          await sendWebhookText(reportConfig.feishu_boss_webhook, bossTitle, bossReport.text);
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板群（Webhook）',
+            channel: 'webhook',
+            date_label: dateStr,
+            ok: true,
+            detail: isTest ? '测试推送成功' : '推送成功'
+          });
+          results.push({ target: '老板群（Webhook）', type: 'boss', channel: 'webhook', ok: true });
+        } catch (err) {
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板群（Webhook）',
+            channel: 'webhook',
+            date_label: dateStr,
+            ok: false,
+            detail: err.message
+          });
+          results.push({ target: '老板群（Webhook）', type: 'boss', channel: 'webhook', ok: false, error: err.message });
+        }
+      }
+      if (!bossSentAny && options.onlyBoss) {
+        return {
+          ok: false,
+          error: '尚未配置完整的飞书应用（App ID + App Secret + 已绑定 open_id）或飞书群 Webhook',
+          date: dateStr,
+          results
+        };
+      }
+    }
+
+    // 3. 合作商户日报（如未指定 onlyBoss）
+    if (!options.onlyBoss) {
+      for (const rule of getRules()) {
+        if (!rule.DailyPushType || !rule.DailyPushTarget) continue;
+        const mRes = await sendMerchantDailyReport(rule, dateStr, isTest);
+        results.push(Object.assign({ target: rule.MerchantName, type: 'merchant' }, mRes));
+      }
+    }
+
+    const anyFailed = results.some((r) => !r.ok);
+    return { ok: !anyFailed, date: dateStr, results };
+  }
+
+  /** 定时调度检查（建议每 20 秒调用一次） */
+  async function checkSchedule(nowMs) {
+    if (tickRunning || !reportConfig.enabled) return false;
+    const bj = getBeijingNowParts(nowMs);
+    if (bj.hhmm < reportConfig.push_time) return false;
+    if (state.last_auto_date === bj.dateStr) return false;
+
+    tickRunning = true;
+    try {
+      // 先原子落盘标记今日已触发，防止服务重启或并发导致重复推送
+      state.last_auto_date = bj.dateStr;
+      saveState(state);
+      log('INFO', `触发每日自动对账推送: 统计日期=${bj.prevDateStr} 当前北京时间=${bj.dateTimeStr}`);
+      await triggerDailyReport({ dateStr: bj.prevDateStr, isTest: false });
+      return true;
+    } catch (err) {
+      log('ERROR', `每日自动对账推送异常: ${err.message}`);
+      return false;
+    } finally {
+      tickRunning = false;
+    }
+  }
+
+  return {
+    getPublicConfigView,
+    updateConfig,
+    bindBossOpenId,
+    buildBossQueryReport,
+    triggerDailyReport,
+    checkSchedule,
+    sendFeishuAppText,
+    sendWebhookText,
+    sendPushPlus,
+    sendWxPusher
+  };
+}
+
+module.exports = {
+  createDailyReportManager,
+  getBeijingNowParts,
+  normalizePushTime,
+  buildBossReportText,
+  buildMerchantReportText
+};

@@ -15,6 +15,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { URL } = require('url');
 const { buildOrdersXlsxBuffer } = require('./xlsx_export');
+const { createDailyReportManager } = require('./daily_report');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DATA_DIR = path.join(__dirname, 'data');
@@ -25,6 +26,8 @@ const DESK_HTML_PATH = path.join(__dirname, 'public', 'desk.html');
 const AUDIO_DIR = path.join(__dirname, 'public', 'audio');
 const RULES_PATH = path.join(DATA_DIR, 'rules.json');
 const ORDERS_LOG_PATH = path.join(DATA_DIR, 'orders.jsonl');
+const REPORT_CONFIG_PATH = path.join(DATA_DIR, 'report_config.json');
+const DAILY_REPORT_STATE_PATH = path.join(DATA_DIR, 'daily_report_state.json');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_FRAME_BYTES = 10 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -316,6 +319,12 @@ function parseOverrideCommissionSpec(searchParams) {
   return null;
 }
 
+/** 规范化商户每日对账推送通道 */
+function normalizeDailyPushType(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return (s === 'pushplus' || s === 'wxpusher' || s === 'webhook') ? s : '';
+}
+
 /** 规范化单条商户路由规则 */
 function normalizeRule(r) {
   const toStrArr = (v) => Array.isArray(v)
@@ -344,7 +353,9 @@ function normalizeRule(r) {
     CommissionRate: rate === null ? 0 : rate,
     CommissionPerOrderYuan: perOrderYuan === null ? 0 : perOrderYuan,
     DeliveryMethod: normalizeDeliveryMethod(r.DeliveryMethod !== undefined ? r.DeliveryMethod : r.delivery_method),
-    MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim()
+    MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim(),
+    DailyPushType: normalizeDailyPushType(r.DailyPushType !== undefined ? r.DailyPushType : r.daily_push_type),
+    DailyPushTarget: String(r.DailyPushTarget !== undefined ? r.DailyPushTarget : (r.daily_push_target || '')).trim()
   };
 }
 
@@ -669,11 +680,12 @@ function closeClient(session, code, reason) {
   }
 }
 
-/** 向指定或全部在线网吧前台下发最新商户路由规则（剔除敏感 MerchantToken） */
+/** 向指定或全部在线网吧前台下发最新商户路由规则（剔除敏感 MerchantToken 与 DailyPushTarget） */
 function pushRulesToFrontdesk(targetSession) {
   const sanitized = currentRules.map((r) => {
     const copy = Object.assign({}, r);
     delete copy.MerchantToken;
+    delete copy.DailyPushTarget;
     return copy;
   });
   const msg = buildEnvelope('config_sync', { merchant_routes: sanitized }, {
@@ -2145,6 +2157,25 @@ async function handleMerchantApi(req, res, reqUrl) {
   sendJsonResponse(res, 404, { ok: false, error: '未知商户接口' });
 }
 
+function isLoopbackIp(ip) {
+  const s = String(ip || '').trim().toLowerCase();
+  return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1';
+}
+
+const dailyReport = createDailyReportManager({
+  configPath: REPORT_CONFIG_PATH,
+  statePath: DAILY_REPORT_STATE_PATH,
+  writeAtomicFsync,
+  ensureDataDir,
+  getRules: () => currentRules,
+  queryOrders,
+  buildSettlementSummary,
+  buildDishStats,
+  log,
+  brandName: config.brandName || '跨店点单',
+  defaultPublicBaseUrl: ''
+});
+
 /** 处理 /api/admin/* 管理接口 */
 async function handleAdminApi(req, res, reqUrl) {
   const p = reqUrl.pathname;
@@ -2398,6 +2429,94 @@ async function handleAdminApi(req, res, reqUrl) {
       'Cache-Control': 'no-store'
     });
     res.end(csvBytes);
+    return;
+  }
+
+  if (p === '/api/admin/daily-report/config' && req.method === 'GET') {
+    sendJsonResponse(res, 200, Object.assign({ ok: true }, dailyReport.getPublicConfigView()));
+    return;
+  }
+
+  if (p === '/api/admin/daily-report/config' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const updated = dailyReport.updateConfig(body);
+      log('INFO', `老板后台更新每日对账推送配置: enabled=${updated.enabled} push_time=${updated.push_time}`);
+      sendJsonResponse(res, 200, Object.assign({ ok: true }, updated));
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/admin/daily-report/test' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const cfgView = dailyReport.getPublicConfigView();
+      if (body.open_id) {
+        if (!isLoopbackIp(ip)) {
+          sendJsonResponse(res, 403, { ok: false, error: '仅限本机机器人桥接调用' });
+          return;
+        }
+        if (!cfgView.feishu_boss_open_id || body.open_id !== cfgView.feishu_boss_open_id) {
+          sendJsonResponse(res, 403, { ok: false, error: '仅已绑定的老板飞书账号可执行该操作' });
+          return;
+        }
+      }
+      const dateStr = (typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim()))
+        ? body.date.trim()
+        : undefined;
+      const result = await dailyReport.triggerDailyReport({
+        dateStr,
+        isTest: body.is_test !== false,
+        onlyBoss: Boolean(body.only_boss),
+        onlyStoreId: (body.store_id || '').trim() || undefined
+      });
+      sendJsonResponse(res, 200, Object.assign({ ok: result.ok }, result, { logs: dailyReport.getPublicConfigView().logs }));
+    } catch (err) {
+      sendJsonResponse(res, 500, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/admin/daily-report/query' && req.method === 'POST') {
+    try {
+      if (!isLoopbackIp(ip)) {
+        sendJsonResponse(res, 403, { ok: false, error: '该接口仅限本机机器人桥接调用' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const cfgView = dailyReport.getPublicConfigView();
+      const openId = String(body.open_id || '').trim();
+      if (!cfgView.feishu_boss_open_id || openId !== cfgView.feishu_boss_open_id) {
+        sendJsonResponse(res, 403, { ok: false, error: '尚未绑定或无查询权限，请先在老板飞书号发送「绑定」' });
+        return;
+      }
+      const report = dailyReport.buildBossQueryReport(body.preset || 'today');
+      sendJsonResponse(res, 200, Object.assign({ ok: true }, report));
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/admin/feishu/bind-boss' && req.method === 'POST') {
+    if (!isLoopbackIp(ip)) {
+      sendJsonResponse(res, 403, { ok: false, error: '绑定接口仅限本机机器人桥接调用' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const bindRes = dailyReport.bindBossOpenId(body.open_id, false);
+      if (!bindRes.ok) {
+        sendJsonResponse(res, 400, bindRes);
+        return;
+      }
+      log('INFO', `老板飞书账号已绑定: open_id=${String(bindRes.open_id).slice(0, 8)}***`);
+      sendJsonResponse(res, 200, bindRes);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
     return;
   }
 
@@ -2859,6 +2978,13 @@ const heartbeatTimer = setInterval(() => {
   }
 }, config.heartbeatCheckIntervalMs || 10000);
 heartbeatTimer.unref();
+
+const dailyReportTimer = setInterval(() => {
+  dailyReport.checkSchedule().catch((err) => {
+    log('ERROR', `定时检查日报任务失败: ${err.message}`);
+  });
+}, 20000);
+dailyReportTimer.unref();
 
 const servers = [];
 

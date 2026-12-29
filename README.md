@@ -52,6 +52,7 @@
   - 仅老板总控台可调整抽成标准，商户端只读查看且服务端强制忽略外部篡改参数。
   - 一键导出标准 OpenXML 三工作表 `.xlsx`（无格式警告弹窗）：`月度结算单`（A4 纵向一页签字版）、`菜品销量汇总`、`订单明细`（冻结首行、动态行高、纯文本长单号、状态标色）。
 - **全栈北京时间（UTC+8）**：前后端时间戳、按月筛选、自动接单营业时段与日志滚动全部脱离本机时区。
+- **每日对账自动推送与飞书查账机器人**：支持老板飞书企业自建应用（官方长连接 `lark.ws.Client`，免公网 HTTPS 域名）每日定时私聊推送日报，并支持手机飞书发送 `绑定 / 今日 / 昨日 / 本月 / 上月` 实时查账；同时支持合作商户侧 PushPlus、WxPusher 与群机器人 Webhook（飞书 / 企微 / 钉钉）多通道可选推送。
 
 ---
 
@@ -65,6 +66,8 @@ CrossStoreRelay/
 │   ├── config.example.json         # 服务端配置模板（首次无配置启动会自动生成随机密钥）
 │   ├── package.json                # 零外部依赖包描述（Node.js >= 14）
 │   ├── server.js                   # 原生 RFC 6455 WS + HTTP 推单/对账 API + 防暴破限流
+│   ├── daily_report.js             # 每日对账自动推送引擎（飞书自建应用/Webhook/PushPlus/WxPusher）
+│   ├── feishu_bot.py               # 可选飞书长连接查账机器人桥接脚本（免 HTTPS 域名）
 │   ├── xlsx_export.js              # 零依赖原生 OpenXML 多 Sheet .xlsx 生成器
 │   └── public/
 │       ├── admin.html              # 老板总控后台（总览 / 规则 / 月度抽成对账）

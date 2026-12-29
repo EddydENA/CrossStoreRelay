@@ -402,3 +402,17 @@ Created（采集到新单）
 2. **金额与下单时间服务端强校验**：服务端强制按菜品明细重算 `total_amount_fen`（拒绝空明细订单），新单首次入库一律以服务端北京时间覆盖 `created_at`（客户端原值仅作审计记录），防止伪造金额或跨月回填。
 3. **写操作 ACK + `msg_id` 幂等 + `fsync` 落盘**：所有写操作（`order_new`、`order_status_update`、`order_cancel`、`order_ready`、`call_alert`）均先经 `fsync` 刷盘后回发对应 `*_ack`（携带 `ref_msg_id`）；客户端离线队列必须收到匹配 ACK 才出队，服务端对同 `msg_id` 幂等去重并重发缓存 ACK。
 4. **合单母单关联**：一笔原始订单命中 ≥ 2 家合作商户时，子单携带 `parent_order_sn`、`split_index`、`split_total`；前台在其中一家拒单时自动弹出「仅退差价 + 同单其他商户状态」防呆提醒。
+
+---
+
+## 每日对账推送与飞书长连接机器人接口
+
+全部接口要求携带 `X-Auth-Token: <adminToken>` 管理密钥鉴权（未授权返回 `401`）；密钥字段保存后均脱敏返回布尔标记（`has_feishu_secret`、`has_wxpusher_token`），留空提交不覆盖原值：
+
+- `GET /api/admin/daily-report/config`：读取推送调度配置、脱敏凭证状态及最近 20 条推送记录。
+- `POST /api/admin/daily-report/config`：更新开关、推送时间（北京时间 `HH:mm`，默认 `00:00`）、无单跳过开关、外链基地址及飞书/WxPusher 配置。
+- `POST /api/admin/daily-report/test`：触发测试或补发日报（支持 `only_boss`、`store_id`、`date`、`is_test`）。
+- `POST /api/admin/daily-report/query`（仅限本机 loopback 调用）：供 `server/feishu_bot.py` 查询 `today / yesterday / month / last_month` 对账快报（强制校验 `open_id === feishu_boss_open_id`）。
+- `POST /api/admin/feishu/bind-boss`（仅限本机 loopback 调用）：绑定老板飞书 `open_id`（仅允许首次绑定或本人重绑，防他人抢绑）。
+
+合作商户规则新增字段 `DailyPushType`（`""` / `"pushplus"` / `"wxpusher"` / `"webhook"`）与 `DailyPushTarget`；服务端在向 `frontdesk` 下发 `config_sync` 时自动剔除 `DailyPushTarget`，防止泄露商户推送凭证。
