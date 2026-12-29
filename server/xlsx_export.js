@@ -253,6 +253,7 @@ function createStyles(mode) {
   const fRed = addFont({ sz: 10, color: 'FFDC2626' });
   const fRedBold = addFont({ sz: 10, bold: true, color: 'FF991B1B' });
   const fAmberBold = addFont({ sz: 10, bold: true, color: 'FFB45309' });
+  const fCancelBold = addFont({ sz: 10, bold: true, color: 'FF9F1239' });
   const fMuted = addFont({ sz: 10, color: 'FF64748B' });
   const fNote = addFont({ sz: 9, color: 'FF475569' });
   const fSign = addFont({ sz: 10, bold: true, color: 'FF1E293B' });
@@ -268,6 +269,7 @@ function createStyles(mode) {
   const fillGreenTotal = addFill('FFDCFCE7');
   const fillRedSoft = addFill('FFFEF2F2');
   const fillRedCard = addFill('FFFEF2F2');
+  const fillCancelSoft = addFill('FFF1F5F9');
   const fillTotal = addFill('FFF1F5F9');
 
   // 边框定义
@@ -310,40 +312,48 @@ function createStyles(mode) {
   S.cell = addXf({ fontId: fBase, borderId: bThin, hAlign: 'left', vAlign: 'center' });
   S.cellZ = addXf({ fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'left', vAlign: 'center' });
   S.cellR = addXf({ fontId: fBase, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'left', vAlign: 'center' });
+  S.cellC = addXf({ fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'left', vAlign: 'center' });
 
   S.cellWrap = addXf({ fontId: fBase, borderId: bThin, hAlign: 'left', vAlign: 'center', wrapText: true });
   S.cellWrapZ = addXf({ fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'left', vAlign: 'center', wrapText: true });
   S.cellWrapR = addXf({ fontId: fBase, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'left', vAlign: 'center', wrapText: true });
+  S.cellWrapC = addXf({ fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'left', vAlign: 'center', wrapText: true });
 
   S.cellCenter = addXf({ fontId: fBase, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.cellCenterZ = addXf({ fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.cellCenterR = addXf({ fontId: fBase, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'center', vAlign: 'center' });
+  S.cellCenterC = addXf({ fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'center', vAlign: 'center' });
 
   S.cellBold = addXf({ fontId: fBold, borderId: bThin, hAlign: 'left', vAlign: 'center' });
   S.cellBoldCenter = addXf({ fontId: fBold, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.cellBoldCenterZ = addXf({ fontId: fBold, fillId: fillZebra, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.cellBoldCenterR = addXf({ fontId: fBold, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'center', vAlign: 'center' });
+  S.cellBoldCenterC = addXf({ fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'center', vAlign: 'center' });
 
   // 长订单号（内置 @ 文本格式 numFmtId=49，防科学计数法）
   S.textCode = addXf({ numFmtId: 49, fontId: fBase, borderId: bThin, hAlign: 'left', vAlign: 'center' });
   S.textCodeZ = addXf({ numFmtId: 49, fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'left', vAlign: 'center' });
   S.textCodeR = addXf({ numFmtId: 49, fontId: fBase, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'left', vAlign: 'center' });
+  S.textCodeC = addXf({ numFmtId: 49, fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'left', vAlign: 'center' });
 
   // 整数
   S.intCenter = addXf({ numFmtId: 165, fontId: fBase, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.intCenterZ = addXf({ numFmtId: 165, fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.intCenterR = addXf({ numFmtId: 165, fontId: fBase, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'center', vAlign: 'center' });
+  S.intCenterC = addXf({ numFmtId: 165, fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'center', vAlign: 'center' });
 
   // 金额（右对齐两位小数）
   S.money = addXf({ numFmtId: 164, fontId: fBase, borderId: bThin, hAlign: 'right', vAlign: 'center' });
   S.moneyZ = addXf({ numFmtId: 164, fontId: fBase, fillId: fillZebra, borderId: bThin, hAlign: 'right', vAlign: 'center' });
   S.moneyR = addXf({ numFmtId: 164, fontId: fRed, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'right', vAlign: 'center' });
+  S.moneyC = addXf({ numFmtId: 164, fontId: fMuted, fillId: fillCancelSoft, borderId: bThin, hAlign: 'right', vAlign: 'center' });
   S.moneyRed = addXf({ numFmtId: 164, fontId: fRed, borderId: bThin, hAlign: 'right', vAlign: 'center' });
   S.moneyGreenBold = addXf({ numFmtId: 164, fontId: fGreenBold, borderId: bThin, hAlign: 'right', vAlign: 'center' });
 
   // 订单状态色标
   S.stAccepted = addXf({ fontId: fGreenBold, fillId: fillGreenSoft, borderId: bGreenBox, hAlign: 'center', vAlign: 'center' });
   S.stRejected = addXf({ fontId: fRedBold, fillId: fillRedSoft, borderId: bRedBox, hAlign: 'center', vAlign: 'center' });
+  S.stCancelled = addXf({ fontId: fCancelBold, fillId: fillCancelSoft, borderId: bThin, hAlign: 'center', vAlign: 'center' });
   S.stPending = addXf({ fontId: fAmberBold, fillId: fillSub, borderId: bThin, hAlign: 'center', vAlign: 'center' });
 
   // 合计行
@@ -492,7 +502,7 @@ function buildSettlementSheet(opts, S, counts) {
 
   const rCardLbl = [
     cellStr(`A${r}`, S.cardLabel, '已接单笔数'),
-    cellStr(`B${r}`, S.cardLabel, '拒单 / 待接单'),
+    cellStr(`B${r}`, S.cardLabel, '拒单 / 取消 / 待接'),
     cellStr(`C${r}`, S.cardLabel, '已接单成交总额'),
     cellStr(`D${r}`, S.cardLabel, '抽成标准'),
     cellStr(`E${r}`, S.cardLabelRed, '网吧抽成'),
@@ -502,7 +512,7 @@ function buildSettlementSheet(opts, S, counts) {
 
   const rCardVal = [
     cellNum(`A${r}`, S.cardInt, tot.accepted_count || 0),
-    cellStr(`B${r}`, S.cardTextSm, `拒${counts.rejected} / 待${counts.pending}`),
+    cellStr(`B${r}`, S.cardTextSm, `拒${counts.rejected} / 取${counts.cancelled || 0} / 待${counts.pending}`),
     cellNum(`C${r}`, S.cardYuan, (tot.gross_amount_fen || 0) / 100),
     cellStr(`D${r}`, S.cardTextSm, rateText),
     cellNum(`E${r}`, S.cardYuanRed, (tot.commission_amount_fen || 0) / 100),
@@ -560,7 +570,7 @@ function buildSettlementSheet(opts, S, counts) {
   const rNote = [];
   writeMergedCell(
     rNote, merges, r, 0, 5, S.note,
-    '结算说明：仅统计状态为「已接单」的成交订单，已拒单与待接单不计入结算金额。',
+    '结算说明：仅统计状态为「已接单」的成交订单，已拒单、已取消与待接单不计入结算金额。',
     false
   );
   rowsXml.push(makeRow(r++, 24, rNote));
@@ -652,15 +662,15 @@ function buildOrderDetailSheet(opts, S, counts) {
   const orders = Array.isArray(opts.orders) ? opts.orders : [];
   const fmtDt = typeof opts.formatDateTime === 'function' ? opts.formatDateTime : (s) => String(s || '');
   const fmtSrc = typeof opts.formatSourceStoreName === 'function' ? opts.formatSourceStoreName : (s) => String(s || '');
-  const statusMap = { Accepted: '已接单', Rejected: '已拒单', Pending: '待接单', Timeout: '超时' };
+  const statusMap = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
 
   const colWidths = isMerchant
     ? [20, 28, 12, 10, 44, 13, 11, 26]
     : [20, 28, 12, 10, 14, 42, 13, 13, 11, 26];
 
   const headers = isMerchant
-    ? ['下单时间', '订单号', '来源', '机位', '菜品明细（含口味）', '金额(元)', '状态', '备注 / 拒单原因']
-    : ['下单时间', '订单号', '来源门店', '机位', '合作商户', '菜品明细（含口味）', '预计出餐(分)', '金额(元)', '状态', '备注 / 拒单原因'];
+    ? ['下单时间', '订单号', '来源', '机位', '菜品明细（含口味）', '金额(元)', '状态', '备注 / 拒单或取消原因']
+    : ['下单时间', '订单号', '来源门店', '机位', '合作商户', '菜品明细（含口味）', '预计出餐(分)', '金额(元)', '状态', '备注 / 拒单或取消原因'];
 
   const rowsXml = [];
   const merges = [];
@@ -675,27 +685,32 @@ function buildOrderDetailSheet(opts, S, counts) {
   } else {
     orders.forEach((o, idx) => {
       const isRejected = o.status === 'Rejected';
-      const isZ = !isRejected && (idx % 2 === 1);
+      const isCancelled = o.status === 'Cancelled';
+      const isZ = !isRejected && !isCancelled && (idx % 2 === 1);
 
       const itemsText = (o.items || [])
         .map((it) => `${it.name || ''}×${it.amount || 1}`)
         .join('\n');
       const noteParts = [];
       if (o.remark) noteParts.push(String(o.remark));
-      if (o.reject_reason) noteParts.push(`拒单：${o.reject_reason}`);
+      if (isCancelled) {
+        noteParts.push(`取消：${o.cancel_reason || '前台取消订单'}`);
+      } else if (o.reject_reason) {
+        noteParts.push(`拒单：${o.reject_reason}`);
+      }
       const noteText = noteParts.join(' | ');
       const yuan = Math.round(Number(o.total_amount_fen || 0)) / 100;
       const stText = statusMap[o.status] || o.status || '';
       const stStyle = o.status === 'Accepted'
         ? S.stAccepted
-        : (isRejected ? S.stRejected : S.stPending);
+        : (isRejected ? S.stRejected : (isCancelled ? S.stCancelled : S.stPending));
 
-      const sCenter = isRejected ? S.cellCenterR : (isZ ? S.cellCenterZ : S.cellCenter);
-      const sBoldCenter = isRejected ? S.cellBoldCenterR : (isZ ? S.cellBoldCenterZ : S.cellBoldCenter);
-      const sCode = isRejected ? S.textCodeR : (isZ ? S.textCodeZ : S.textCode);
-      const sWrap = isRejected ? S.cellWrapR : (isZ ? S.cellWrapZ : S.cellWrap);
-      const sMoney = isRejected ? S.moneyR : (isZ ? S.moneyZ : S.money);
-      const sInt = isRejected ? S.intCenterR : (isZ ? S.intCenterZ : S.intCenter);
+      const sCenter = isRejected ? S.cellCenterR : (isCancelled ? S.cellCenterC : (isZ ? S.cellCenterZ : S.cellCenter));
+      const sBoldCenter = isRejected ? S.cellBoldCenterR : (isCancelled ? S.cellBoldCenterC : (isZ ? S.cellBoldCenterZ : S.cellBoldCenter));
+      const sCode = isRejected ? S.textCodeR : (isCancelled ? S.textCodeC : (isZ ? S.textCodeZ : S.textCode));
+      const sWrap = isRejected ? S.cellWrapR : (isCancelled ? S.cellWrapC : (isZ ? S.cellWrapZ : S.cellWrap));
+      const sMoney = isRejected ? S.moneyR : (isCancelled ? S.moneyC : (isZ ? S.moneyZ : S.money));
+      const sInt = isRejected ? S.intCenterR : (isCancelled ? S.intCenterC : (isZ ? S.intCenterZ : S.intCenter));
 
       const rowNum = r;
       if (isMerchant) {
@@ -740,7 +755,7 @@ function buildOrderDetailSheet(opts, S, counts) {
   // 底部合计行：仅统计已接单成交额，避免拒单金额混入误导财务核对
   const moneyColIdx = isMerchant ? 5 : 7;
   const rTot = [];
-  const labelText = `已接单成交合计（已接单 ${counts.accepted} 笔 / 筛选总计 ${orders.length} 笔，已剔除拒单与待接单）`;
+  const labelText = `已接单成交合计（已接单 ${counts.accepted} 笔 / 筛选总计 ${orders.length} 笔，已剔除拒单、已取消与待接单）`;
   writeMergedCell(rTot, merges, r, 0, moneyColIdx - 1, S.totLabelLeft, labelText, false);
   rTot.push(cellNum(`${colLetter(moneyColIdx)}${r}`, S.totYuanGreen, counts.acceptedFen / 100));
   for (let c = moneyColIdx + 1; c < headers.length; c++) {
@@ -769,6 +784,7 @@ function buildOrdersXlsxBuffer(opts) {
 
   let accepted = 0;
   let rejected = 0;
+  let cancelled = 0;
   let pending = 0;
   let acceptedFen = 0;
   for (const o of orders) {
@@ -777,11 +793,13 @@ function buildOrdersXlsxBuffer(opts) {
       acceptedFen += Math.round(Number(o.total_amount_fen || 0));
     } else if (o.status === 'Rejected') {
       rejected++;
+    } else if (o.status === 'Cancelled') {
+      cancelled++;
     } else {
       pending++;
     }
   }
-  const counts = { accepted, rejected, pending, acceptedFen };
+  const counts = { accepted, rejected, cancelled, pending, acceptedFen };
 
   const { stylesXml, S } = createStyles(mode);
   const sheet1Xml = buildSettlementSheet(opts, S, counts);

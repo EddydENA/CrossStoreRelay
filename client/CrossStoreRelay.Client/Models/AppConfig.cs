@@ -16,6 +16,7 @@ namespace CrossStoreRelay.Client.Models
         public string CallAlert { get; set; }
         public string MerchantAccepted { get; set; }
         public string MerchantRejected { get; set; }
+        public string OrderCancelled { get; set; }
 
         public AudioFilesConfig()
         {
@@ -25,6 +26,7 @@ namespace CrossStoreRelay.Client.Models
             CallAlert = "call_alert.wav";
             MerchantAccepted = "merchant_accepted.wav";
             MerchantRejected = "merchant_rejected.wav";
+            OrderCancelled = "order_cancelled.wav";
         }
     }
 

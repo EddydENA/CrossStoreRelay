@@ -104,6 +104,7 @@
     .badge-Pending { background: #fef9c3; color: #854d0e; }
     .badge-Accepted { background: #dcfce7; color: #166534; }
     .badge-Rejected { background: #fee2e2; color: #991b1b; }
+    .badge-Cancelled { background: #e2e8f0; color: #475569; }
     .btn {
       border: none;
       border-radius: 6px;
@@ -297,6 +298,7 @@
             <option value="Accepted">已接单</option>
             <option value="Pending">待接单</option>
             <option value="Rejected">已拒单</option>
+            <option value="Cancelled">已取消</option>
           </select>
           <input type="text" id="fltQuery" placeholder="搜单号 / 机位 / 菜名" style="width:165px;" />
           <button class="btn" id="btnQueryOrders">查询</button>
@@ -372,7 +374,7 @@
               <th>预计出餐</th>
               <th>金额(元)</th>
               <th>状态</th>
-              <th>备注 / 拒单原因</th>
+              <th>备注 / 拒单或取消原因</th>
             </tr>
           </thead>
           <tbody id="ordersTableBody">
@@ -935,7 +937,8 @@
           document.getElementById('orderSummary').innerHTML =
             '共筛选到 <b>' + (s.total_count || 0) + '</b> 笔 ｜ 已接单 <b>' + (s.accepted_count || 0) +
             '</b> 笔（成交额 <b style="color:#16a34a;">¥' + ((s.accepted_amount_fen || 0) / 100).toFixed(2) +
-            '</b>） ｜ 待接单 <b>' + (s.pending_count || 0) + '</b> 笔 ｜ 已拒单 <b style="color:#dc2626;">' + (s.rejected_count || 0) + '</b> 笔';
+            '</b>） ｜ 待接单 <b>' + (s.pending_count || 0) + '</b> 笔 ｜ 已拒单 <b style="color:#dc2626;">' + (s.rejected_count || 0) +
+            '</b> 笔 ｜ 已取消 <b style="color:#475569;">' + (s.cancelled_count || 0) + '</b> 笔';
 
           var list = data.orders || [];
           var tbody = document.getElementById('ordersTableBody');
@@ -943,13 +946,15 @@
             tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单</td></tr>';
             return;
           }
-          var stLabel = { Accepted: '已接单', Rejected: '已拒单', Pending: '待接单', Timeout: '超时' };
+          var stLabel = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
           tbody.innerHTML = list.map(function (o) {
             var itemsText = (o.items || []).map(function (it) {
               return esc(it.name) + '×' + esc(it.amount || 1);
             }).join('、');
             var remarkText = esc(o.remark || '');
-            if (o.reject_reason) {
+            if (o.status === 'Cancelled') {
+              remarkText += (remarkText ? ' | ' : '') + '<b style="color:#9f1239;">取消:' + esc(o.cancel_reason || '前台取消订单') + '</b>';
+            } else if (o.reject_reason) {
               remarkText += (remarkText ? ' | ' : '') + '<b style="color:#dc2626;">拒单:' + esc(o.reject_reason) + '</b>';
             }
             return '<tr>' +

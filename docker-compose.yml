@@ -16,3 +16,5 @@ services:
       # - RELAY_BRAND_NAME=示例门店
       # - RELAY_ADMIN_TOKEN=adm_your_secret_admin_token
       # - RELAY_TOKEN=frt_your_secret_frontdesk_token
+      # 可选：商户掉线 / 未送达告警 Webhook（兼容飞书、企业微信、钉钉机器人）
+      # - RELAY_ALERT_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/your-hook

@@ -346,3 +346,50 @@ Created（采集到新单）
   }
 }
 ```
+
+---
+
+## 「前台强制取消 / 退单」协议：`order_cancel` / `order_cancelled`
+
+解决前台收银系统日志无法反向同步退单/错单的痛点。仅 `frontdesk` 角色可发起（支持取消 `Pending` 或 `Accepted` 订单，拒绝取消 `Rejected` 订单）：
+
+### 1. WebSocket 取消指令：`order_cancel`（前台 → 服务端）
+```json
+{
+  "msg_id": "f1e2d3c4b5a6",
+  "type": "order_cancel",
+  "store_id": "store_front_01",
+  "source_store_id": "store_front_01",
+  "target_store_id": "merchant_demo",
+  "role": "frontdesk",
+  "timestamp": 1798560100,
+  "payload": {
+    "order_sn": "ORD20261230001",
+    "cancel_reason": "顾客点错了 / 选错菜",
+    "operator": "store_front_01"
+  }
+}
+```
+
+### 2. HTTP 取消接口：`POST /api/frontdesk/cancel`
+```json
+{
+  "source_store_id": "store_front_01",
+  "order_sn": "ORD20261230001",
+  "cancel_reason": "顾客点错了 / 选错菜"
+}
+```
+
+### 3. 广播通知：`order_cancelled`（服务端 → 商户与来源前台）
+- 将订单置为 `Cancelled` 终态，记录 `was_accepted`（原状态是否为已接单）、`cancel_reason`、`cancelled_at`。
+- 商户端收到后立即顶部红条强告警（若 `was_accepted === true` 则提示“立即停止制作”）并播放警示音。
+- 月度对账统计与 `.xlsx` / `.csv` 导出自动剔除 `Cancelled` 订单，不计入成交额与抽成。
+
+---
+
+## 可选 Webhook 掉线 / 未送达告警
+
+在服务端 `config.json` 中设置 `alertWebhookUrl`（或环境变量 `RELAY_ALERT_WEBHOOK_URL`），留空则不启用。支持飞书、企业微信、钉钉机器人（自动识别 URL 格式，零外部依赖，5 秒超时，同告警键 60 秒节流）。触发时机：
+- 合作商户所有连接断开（离线告警）
+- 新订单转发时目标商户在线数为 `0`（未送达告警）
+- 已接单订单被前台取消但商户离线未送达（紧急停单告警）

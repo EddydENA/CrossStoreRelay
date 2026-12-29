@@ -110,6 +110,7 @@
     .order-card.Pending { border-left-color: #f59e0b; background: #fffbeb; }
     .order-card.Accepted { border-left-color: #16a34a; background: #f0fdf4; }
     .order-card.Rejected { border-left-color: #dc2626; background: #fef2f2; }
+    .order-card.Cancelled { border-left-color: #64748b; background: #f1f5f9; opacity: 0.92; }
     .order-head {
       display: flex;
       justify-content: space-between;
@@ -203,6 +204,7 @@
     .badge-Pending { background: #fef9c3; color: #854d0e; }
     .badge-Accepted { background: #dcfce7; color: #166534; }
     .badge-Rejected { background: #fee2e2; color: #991b1b; }
+    .badge-Cancelled { background: #e2e8f0; color: #475569; }
 
     /* 58mm / 80mm 热敏小票打印专用区域 */
     #printReceipt { display: none; }
@@ -247,6 +249,11 @@
   <div class="nav-tabs">
     <div class="nav-tab active" data-tab="live">实时接单</div>
     <div class="nav-tab" data-tab="report">月度对账与抽成结算</div>
+  </div>
+
+  <div id="cancelAlertBanner" style="display:none;background:#991b1b;color:#fff;padding:12px 16px;font-weight:bold;font-size:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <span id="cancelAlertText"></span>
+    <button type="button" class="btn btn-sm" style="background:#fff;color:#991b1b;font-weight:bold;" id="btnCloseCancelBanner">知道了</button>
   </div>
 
   <!-- Tab 1：实时接单 -->
@@ -295,6 +302,7 @@
             <option value="">全部状态</option>
             <option value="Accepted">已接单（应结算）</option>
             <option value="Rejected">已拒单</option>
+            <option value="Cancelled">已取消</option>
             <option value="Pending">待接单</option>
           </select>
           <input type="text" id="rptQuery" placeholder="搜单号 / 机位 / 菜名" style="width:160px;" />
@@ -370,7 +378,7 @@
               <th>菜品明细（含口味）</th>
               <th>金额(元)</th>
               <th>状态</th>
-              <th>备注 / 拒单原因</th>
+              <th>备注 / 拒单或取消原因</th>
             </tr>
           </thead>
           <tbody id="rptOrdersBody">
@@ -591,6 +599,7 @@
       function formatStatus(st) {
         if (st === 'Accepted') return '已接单';
         if (st === 'Rejected') return '已拒单';
+        if (st === 'Cancelled') return '已取消';
         return '待接单';
       }
 
@@ -720,13 +729,15 @@
           if (list.length === 0) {
             ordBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单记录</td></tr>';
           } else {
-            var stMap = { Accepted: '已接单', Rejected: '已拒单', Pending: '待接单', Timeout: '超时' };
+            var stMap = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
             ordBody.innerHTML = list.map(function (o) {
               var itemsText = (o.items || []).map(function (it) {
                 return escapeHtml(it.name) + '×' + escapeHtml(it.amount || 1);
               }).join('、');
               var remarkText = escapeHtml(o.remark || '');
-              if (o.reject_reason) {
+              if (o.status === 'Cancelled') {
+                remarkText += (remarkText ? ' | ' : '') + '<b style="color:#9f1239;">取消:' + escapeHtml(o.cancel_reason || '前台取消订单') + '</b>';
+              } else if (o.reject_reason) {
                 remarkText += (remarkText ? ' | ' : '') + '<b style="color:#dc2626;">拒单:' + escapeHtml(o.reject_reason) + '</b>';
               }
               return '<tr>' +
@@ -905,19 +916,25 @@
         var html = '';
         for (var i = 0; i < keys.length; i++) {
           var o = orders[keys[i]];
-          var isTerminal = o.status === 'Accepted' || o.status === 'Rejected';
+          var isTerminal = o.status === 'Accepted' || o.status === 'Rejected' || o.status === 'Cancelled';
           var prep = estimatePrepMinutes(o);
           var itemsHtml = (o.items || []).map(function (it) {
             return escapeHtml(it.name) + ' × ' + it.amount + '（¥' + ((it.unit_price_fen || 0) / 100).toFixed(2) + '）';
           }).join('<br>');
           html += '<div class="order-card ' + escapeHtml(o.status) + '">';
           html += '<div class="order-head">';
-          html += '<span><span class="seat-tag">' + escapeHtml(o.computer_name || '吧台') + '</span>单号：' + escapeHtml(o.order_sn) + (prep > 0 ? '<span class="prep-tag">约 ' + prep + ' 分钟出餐</span>' : '') + '</span>';
+          html += '<span><span class="seat-tag">' + escapeHtml(o.computer_name || '吧台') + '</span>单号：' + escapeHtml(o.order_sn) + (prep > 0 && o.status !== 'Cancelled' ? '<span class="prep-tag">约 ' + prep + ' 分钟出餐</span>' : '') + '</span>';
           html += '<span>' + formatStatus(o.status) + ' | 合计：¥' + ((o.total_amount_fen || 0) / 100).toFixed(2) + '</span>';
           html += '</div>';
           html += '<div class="order-items">' + itemsHtml + '</div>';
           var srcName = o.source_store_id === 'store_front_01' ? '示例前台门店' : (o.source_store_id || '');
-          html += '<div class="order-meta">来源：' + escapeHtml(srcName) + (o.remark ? ' | 备注：' + escapeHtml(o.remark) : '') + (o.reject_reason ? ' | <b style="color:#dc2626">拒单原因：' + escapeHtml(o.reject_reason) + '</b>' : '') + '</div>';
+          var reasonMeta = '';
+          if (o.status === 'Cancelled') {
+            reasonMeta = ' | <b style="color:#9f1239;">' + (o.was_accepted ? '⚠ 已取消（原已接单，请停止制作）' : '前台已取消') + '：' + escapeHtml(o.cancel_reason || '前台取消订单') + '</b>';
+          } else if (o.reject_reason) {
+            reasonMeta = ' | <b style="color:#dc2626">拒单原因：' + escapeHtml(o.reject_reason) + '</b>';
+          }
+          html += '<div class="order-meta">来源：' + escapeHtml(srcName) + (o.remark ? ' | 备注：' + escapeHtml(o.remark) : '') + reasonMeta + '</div>';
           html += '<div class="actions">';
           html += '<button class="btn btn-accept" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__acceptOrder(\'' + escapeHtml(o.order_sn) + '\')">立即接单</button>';
           html += '<button class="btn btn-reject" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__toggleReject(\'' + escapeHtml(o.order_sn) + '\')">拒单</button>';
@@ -932,11 +949,20 @@
           html += '</div>';
           if (!isTerminal && activeRejectSn === o.order_sn) {
             html += '<div class="reject-box">';
-            html += '<span style="font-size:12px;color:#991b1b;">快捷原因：</span>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'食材售罄\')">食材售罄</button>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'后厨繁忙暂无法出餐\')">后厨繁忙</button>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'已打烊\')">已打烊</button>';
-            html += '<button class="btn btn-disconnect" style="font-size:12px;padding:6px 10px;" onclick="window.__rejectCustom(\'' + escapeHtml(o.order_sn) + '\')">自定义</button>';
+            html += '<span style="font-size:12px;color:#991b1b;font-weight:bold;">拒单原因：</span>';
+            html += '<select id="rejReasonSelect" style="padding:5px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:13px;" onchange="window.__onRejectSelectChange()">';
+            html += '<option value="食材售罄">食材售罄</option>';
+            html += '<option value="后厨繁忙暂无法出餐">后厨繁忙暂无法出餐</option>';
+            html += '<option value="已打烊/暂停接单">已打烊/暂停接单</option>';
+            html += '<option value="该口味暂缺">该口味暂缺</option>';
+            html += '<option value="菜品临时下架">菜品临时下架</option>';
+            html += '<option value="__custom__">自定义原因...</option>';
+            html += '</select>';
+            html += '<input id="rejReasonCustom" type="text" placeholder="请输入拒单原因" style="display:none;width:160px;padding:5px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:13px;" />';
+            html += '<button class="btn btn-reject" style="padding:6px 12px;font-size:12px;" onclick="window.__confirmRejectSelect(\'' + escapeHtml(o.order_sn) + '\')">确认拒单</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'食材售罄\')">售罄</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'后厨繁忙暂无法出餐\')">繁忙</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'已打烊/暂停接单\')">打烊</button>';
             html += '</div>';
           }
           html += '</div>';
@@ -946,7 +972,7 @@
 
       function sendStatus(sn, status, reason) {
         var o = orders[sn];
-        if (!o || o.status === 'Accepted' || o.status === 'Rejected') return;
+        if (!o || o.status === 'Accepted' || o.status === 'Rejected' || o.status === 'Cancelled') return;
         if (autoAcceptTimers[sn]) {
           clearTimeout(autoAcceptTimers[sn]);
           delete autoAcceptTimers[sn];
@@ -994,11 +1020,31 @@
         activeRejectSn = (activeRejectSn === sn) ? null : sn;
         renderOrders();
       };
+      window.__onRejectSelectChange = function () {
+        var sel = document.getElementById('rejReasonSelect');
+        var inp = document.getElementById('rejReasonCustom');
+        if (!sel || !inp) return;
+        inp.style.display = sel.value === '__custom__' ? 'inline-block' : 'none';
+        if (sel.value === '__custom__') inp.focus();
+      };
+      window.__confirmRejectSelect = function (sn) {
+        var sel = document.getElementById('rejReasonSelect');
+        var inp = document.getElementById('rejReasonCustom');
+        var val = sel ? sel.value : '食材售罄';
+        if (val === '__custom__') {
+          val = (inp ? inp.value : '').trim();
+          if (!val) { alert('请填写自定义拒单原因'); return; }
+        }
+        sendStatus(sn, 'Rejected', val);
+      };
       window.__rejectOrder = function (sn, reason) { sendStatus(sn, 'Rejected', reason); };
       window.__rejectCustom = function (sn) {
         var reason = prompt('请输入拒单原因：', '食材售罄');
         if (reason === null) return;
         sendStatus(sn, 'Rejected', reason);
+      };
+      document.getElementById('btnCloseCancelBanner').onclick = function () {
+        document.getElementById('cancelAlertBanner').style.display = 'none';
       };
       window.__markReady = function (sn) {
         var o = orders[sn];
@@ -1136,6 +1182,28 @@
                 orders[rd.order_sn].ready_at = rd.ready_at || Math.floor(Date.now() / 1000);
                 renderOrders();
               }
+            } else if (msg.type === 'order_cancelled' && msg.payload) {
+              var c = msg.payload;
+              if (autoAcceptTimers[c.order_sn]) {
+                clearTimeout(autoAcceptTimers[c.order_sn]);
+                delete autoAcceptTimers[c.order_sn];
+              }
+              if (orders[c.order_sn]) {
+                orders[c.order_sn].status = 'Cancelled';
+                orders[c.order_sn].was_accepted = Boolean(c.was_accepted);
+                orders[c.order_sn].cancel_reason = c.cancel_reason || '前台取消订单';
+                orders[c.order_sn].cancelled_at = c.cancelled_at || Math.floor(Date.now() / 1000);
+              }
+              if (activeRejectSn === c.order_sn) activeRejectSn = null;
+              renderOrders();
+              var banner = document.getElementById('cancelAlertBanner');
+              var bTxt = document.getElementById('cancelAlertText');
+              var seat = c.computer_name || (orders[c.order_sn] && orders[c.order_sn].computer_name) || '吧台';
+              bTxt.textContent = c.was_accepted
+                ? ('⚠ 紧急停单提醒：前台已强制取消已接单 [' + seat + ']（单号 ' + c.order_sn + '），原因：' + (c.cancel_reason || '前台取消订单') + '，请立即停止制作！')
+                : ('前台已取消待接单 [' + seat + ']（单号 ' + c.order_sn + '），原因：' + (c.cancel_reason || '前台取消订单'));
+              banner.style.display = 'flex';
+              playAudio(rejectedAudio, 280);
             } else if (msg.type === 'sync_state' && msg.payload && Array.isArray(msg.payload.orders)) {
               for (var i = 0; i < msg.payload.orders.length; i++) {
                 var s = msg.payload.orders[i];

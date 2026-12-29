@@ -117,6 +117,7 @@ function loadConfig() {
     heartbeatTimeoutMs: 45000,
     heartbeatCheckIntervalMs: 10000,
     maxCachedOrders: 50000,
+    alertWebhookUrl: '',
     stores: []
   };
 
@@ -137,6 +138,7 @@ function loadConfig() {
   if (process.env.RELAY_ADMIN_TOKEN) cfg.adminToken = process.env.RELAY_ADMIN_TOKEN;
   if (process.env.RELAY_HOST) cfg.host = process.env.RELAY_HOST;
   if (process.env.RELAY_BRAND_NAME) cfg.brandName = process.env.RELAY_BRAND_NAME;
+  if (process.env.RELAY_ALERT_WEBHOOK_URL) cfg.alertWebhookUrl = process.env.RELAY_ALERT_WEBHOOK_URL;
 
   if (!loadedFromFile && !process.env.RELAY_TOKEN) {
     ensureDataDir();
@@ -377,6 +379,59 @@ let nextClientSeq = 1;
 const clients = new Map(); // clientId -> ClientSession
 const orderCache = new Map(); // orderSn -> { data, sourceStoreId, targetStoreId, status, updatedAt }
 let currentRules = loadRules();
+let isShuttingDown = false;
+const webhookLastSent = new Map(); // key -> timestamp ms（60 秒节流）
+
+/** 可选 Webhook 掉线/未送达告警（兼容飞书、企业微信、钉钉机器人，零外部依赖） */
+function sendWebhookAlert(key, title, text) {
+  const rawUrl = String(config.alertWebhookUrl || '').trim();
+  if (!rawUrl) return;
+  const now = Date.now();
+  const last = webhookLastSent.get(key) || 0;
+  if (now - last < 60000) return;
+  webhookLastSent.set(key, now);
+
+  let target;
+  try {
+    target = new URL(rawUrl);
+  } catch (err) {
+    log('WARN', `alertWebhookUrl 格式无效: ${err.message}`);
+    return;
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return;
+
+  const fullText = `[跨店点单告警] ${title}\n${text}\n时间：${formatDateTimeLocal(unixNow())}（北京时间）`;
+  const lower = rawUrl.toLowerCase();
+  const payload = (lower.includes('feishu') || lower.includes('lark'))
+    ? { msg_type: 'text', content: { text: fullText } }
+    : { msgtype: 'text', text: { content: fullText } };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  const lib = target.protocol === 'https:' ? https : http;
+  const req = lib.request({
+    hostname: target.hostname,
+    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+    path: target.pathname + target.search,
+    method: 'POST',
+    timeout: 5000,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': body.length
+    }
+  }, (res) => {
+    res.resume();
+    if (res.statusCode >= 400) {
+      log('WARN', `Webhook 告警发送返回 HTTP ${res.statusCode} key=${key}`);
+    }
+  });
+  req.on('timeout', () => {
+    req.destroy(new Error('Webhook timeout'));
+  });
+  req.on('error', (err) => {
+    log('WARN', `Webhook 告警发送失败 key=${key}: ${err.message}`);
+  });
+  req.write(body);
+  req.end();
+}
 
 function upsertOrderCache(orderSn, entry) {
   if (!orderSn) return;
@@ -491,6 +546,23 @@ function closeClient(session, code, reason) {
 
   if (session.authenticated) {
     log('INFO', `客户端下线: ${session.id} store=${session.storeId} role=${session.role} 在线=${clients.size}`);
+    if (!isShuttingDown && session.role === 'merchant' && session.storeId) {
+      let remaining = 0;
+      for (const c of clients.values()) {
+        if (c.authenticated && c.role === 'merchant' && c.storeId === session.storeId) {
+          remaining++;
+        }
+      }
+      if (remaining === 0) {
+        const rule = currentRules.find((r) => r.TargetStoreId === session.storeId);
+        const mName = rule ? rule.MerchantName : session.storeId;
+        sendWebhookAlert(
+          `merchant_down:${session.storeId}`,
+          `合作商户离线：${mName}`,
+          `商户 ${mName} (${session.storeId}) 已全部断开连接，新订单将无法实时送达。`
+        );
+      }
+    }
   }
 }
 
@@ -685,6 +757,10 @@ function handleMessage(session, text) {
       handleOrderReady(session, msg);
       break;
 
+    case 'order_cancel':
+      handleOrderCancel(session, msg);
+      break;
+
     case 'call_alert':
       handleCallAlert(session, msg);
       break;
@@ -707,7 +783,7 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
   }
 
   const existing = orderCache.get(orderSn);
-  if (existing && (existing.status === 'Accepted' || existing.status === 'Rejected')) {
+  if (existing && (existing.status === 'Accepted' || existing.status === 'Rejected' || existing.status === 'Cancelled')) {
     return {
       ok: true,
       alreadyTerminal: true,
@@ -763,6 +839,15 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
   }
 
   log('INFO', `订单转发: sn=${orderSn} ${sourceStoreId} -> ${targetStoreId} 送达商户数=${delivered}`);
+  if (delivered === 0) {
+    const rule = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+    const mName = rule ? rule.MerchantName : (normalizedPayload.merchant_name || targetStoreId);
+    sendWebhookAlert(
+      `offline_order:${targetStoreId}`,
+      `订单未实时送达（商户离线）：${mName}`,
+      `单号：${orderSn}\n机位：${normalizedPayload.computer_name || '吧台'}\n目标商户：${mName} (${targetStoreId}) 当前不在线，订单已缓存等待补发。`
+    );
+  }
 
   return {
     ok: true,
@@ -816,6 +901,8 @@ function handleOrderNew(session, msg) {
       target_store_id: existing.targetStoreId,
       status: existing.status,
       reject_reason: existing.data.reject_reason || '',
+      cancel_reason: existing.data.cancel_reason || '',
+      cancelled_at: existing.data.cancelled_at || 0,
       updated_at: existing.updatedAt
     }, {
       store_id: existing.targetStoreId,
@@ -870,7 +957,7 @@ function handleOrderStatusUpdate(session, msg) {
     return;
   }
 
-  if (existing.status === 'Accepted' || existing.status === 'Rejected') {
+  if (existing.status === 'Accepted' || existing.status === 'Rejected' || existing.status === 'Cancelled') {
     log('INFO', `终态锁拦截重复更新: sn=${orderSn} 当前=${existing.status} 请求=${newStatus}`);
     sendJson(session, buildEnvelope('order_status_update', {
       order_sn: orderSn,
@@ -878,6 +965,8 @@ function handleOrderStatusUpdate(session, msg) {
       target_store_id: targetStoreId,
       status: existing.status,
       reject_reason: existing.data.reject_reason || '',
+      cancel_reason: existing.data.cancel_reason || '',
+      cancelled_at: existing.data.cancelled_at || 0,
       updated_at: existing.updatedAt
     }, {
       store_id: 'server',
@@ -1022,6 +1111,141 @@ function handleOrderReady(session, msg) {
   log('INFO', `订单已出餐通知: sn=${orderSn} merchant=${targetStoreId} 回传前台数=${delivered}`);
 }
 
+/** 统一的前台强制取消/退单函数（支持取消 Pending 或 Accepted 订单，强推商户停止制作并剔除账目） */
+function cancelOrderFromFrontdesk(sourceStoreId, orderSn, reason, extra) {
+  const opts = extra || {};
+  const cleanSn = String(orderSn || '').trim();
+  if (!cleanSn) {
+    return { ok: false, statusCode: 400, message: '缺少 order_sn' };
+  }
+  const existing = orderCache.get(cleanSn);
+  if (!existing) {
+    return { ok: false, statusCode: 404, message: `未找到订单：${cleanSn}` };
+  }
+  if (existing.sourceStoreId && sourceStoreId && existing.sourceStoreId !== sourceStoreId && !opts.allowAdmin) {
+    return { ok: false, statusCode: 403, message: '无权取消其他门店的订单' };
+  }
+  if (existing.status === 'Cancelled') {
+    return {
+      ok: true,
+      alreadyCancelled: true,
+      was_accepted: Boolean(existing.data.was_accepted),
+      status: 'Cancelled',
+      delivered_count: 0,
+      order: existing.data,
+      message: '订单已处于取消状态'
+    };
+  }
+  if (existing.status === 'Rejected') {
+    return { ok: false, statusCode: 409, message: '订单已被商户拒单，无需再取消' };
+  }
+
+  const wasAccepted = existing.status === 'Accepted';
+  const cancelledAt = unixNow();
+  const cleanReason = String(reason || '').trim().slice(0, 120) || '前台取消订单';
+  existing.status = 'Cancelled';
+  existing.updatedAt = cancelledAt;
+  existing.data.status = 'Cancelled';
+  existing.data.was_accepted = wasAccepted;
+  existing.data.cancel_reason = cleanReason;
+  existing.data.cancelled_at = cancelledAt;
+  existing.data.updated_at = cancelledAt;
+  appendOrderJournal(existing);
+
+  const srcId = existing.sourceStoreId || sourceStoreId || '';
+  const tgtId = existing.targetStoreId || '';
+  const notifyMsg = buildEnvelope('order_cancelled', {
+    order_sn: cleanSn,
+    source_store_id: srcId,
+    target_store_id: tgtId,
+    merchant_name: existing.data.merchant_name || tgtId,
+    computer_name: existing.data.computer_name || '',
+    was_accepted: wasAccepted,
+    cancel_reason: cleanReason,
+    cancelled_at: cancelledAt,
+    operator: opts.operator || srcId || 'frontdesk'
+  }, {
+    msg_id: opts.msgId || genMsgId(),
+    store_id: srcId || 'server',
+    source_store_id: srcId,
+    target_store_id: tgtId,
+    role: 'frontdesk'
+  });
+
+  let deliveredMerchant = 0;
+  let deliveredFrontdesk = 0;
+  for (const client of clients.values()) {
+    if (!client.authenticated) continue;
+    const isTargetMerchant = tgtId && client.storeId === tgtId && (client.role === 'merchant' || client.role === 'viewer');
+    const isSourceFrontdesk = srcId && client.storeId === srcId && (client.role === 'frontdesk' || client.role === 'viewer');
+    if (isTargetMerchant || isSourceFrontdesk) {
+      if (sendJson(client, notifyMsg)) {
+        if (isTargetMerchant && client.role === 'merchant') deliveredMerchant++;
+        if (isSourceFrontdesk && client.role === 'frontdesk') deliveredFrontdesk++;
+      }
+    }
+  }
+
+  log('INFO', `前台取消订单: sn=${cleanSn} 原状态=${wasAccepted ? 'Accepted' : 'Pending'} 原因='${cleanReason}' 通知商户数=${deliveredMerchant} 回传前台数=${deliveredFrontdesk}`);
+
+  if (wasAccepted && deliveredMerchant === 0 && tgtId) {
+    const rule = currentRules.find((r) => r.TargetStoreId === tgtId);
+    const mName = rule ? rule.MerchantName : (existing.data.merchant_name || tgtId);
+    sendWebhookAlert(
+      `cancel_offline:${tgtId}`,
+      `已接单取消未实时送达：${mName}`,
+      `单号：${cleanSn}\n机位：${existing.data.computer_name || '吧台'}\n原因：${cleanReason}\n商户当前离线，请立即电话通知停止制作！`
+    );
+  }
+
+  return {
+    ok: true,
+    alreadyCancelled: false,
+    was_accepted: wasAccepted,
+    status: 'Cancelled',
+    delivered_count: deliveredMerchant,
+    order: existing.data,
+    message: deliveredMerchant > 0
+      ? (wasAccepted ? '已向商户强推取消指令（提醒停止制作）' : '已通知商户取消该待接单')
+      : '已标记取消（商户当前离线，请人工确认停止制作）'
+  };
+}
+
+/** 处理网吧前台发送的 order_cancel 指令 */
+function handleOrderCancel(session, msg) {
+  const payload = msg.payload || {};
+  const orderSn = String(payload.order_sn || '').trim();
+  const reason = String(payload.cancel_reason || payload.reason || '').trim();
+
+  if (session.role !== 'frontdesk') {
+    log('WARN', `非前台角色越权取消订单被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
+    sendJson(session, buildEnvelope('order_cancel_ack', {
+      ref_msg_id: msg.msg_id || '',
+      order_sn: orderSn,
+      ok: false,
+      delivered_count: 0,
+      message: '无权取消订单（仅前台可发起）'
+    }));
+    return;
+  }
+
+  const res = cancelOrderFromFrontdesk(session.storeId, orderSn, reason, {
+    msgId: msg.msg_id,
+    operator: payload.operator || session.storeId
+  });
+  sendJson(session, buildEnvelope('order_cancel_ack', {
+    ref_msg_id: msg.msg_id || '',
+    order_sn: orderSn,
+    ok: res.ok,
+    was_accepted: Boolean(res.was_accepted),
+    delivered_count: res.delivered_count || 0,
+    message: res.message
+  }, {
+    store_id: 'server',
+    source_store_id: session.storeId
+  }));
+}
+
 /** 校验老板总控后台管理接口 Token（严格仅认 adminToken） */
 function isAdminAuthorized(req, reqUrl) {
   const token = (req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
@@ -1148,6 +1372,7 @@ function queryOrders(searchParams) {
   const items = [];
   let acceptedCount = 0;
   let rejectedCount = 0;
+  let cancelledCount = 0;
   let pendingCount = 0;
   let acceptedAmountFen = 0;
 
@@ -1161,7 +1386,7 @@ function queryOrders(searchParams) {
 
     if (q) {
       const itemsText = (o.items || []).map((it) => it.name || '').join(' ');
-      const haystack = [o.order_sn, o.computer_name, o.merchant_name, entry.targetStoreId, itemsText, o.remark, o.reject_reason]
+      const haystack = [o.order_sn, o.computer_name, o.merchant_name, entry.targetStoreId, itemsText, o.remark, o.reject_reason, o.cancel_reason]
         .join(' ')
         .toLowerCase();
       if (haystack.indexOf(q) < 0) continue;
@@ -1180,6 +1405,8 @@ function queryOrders(searchParams) {
       acceptedAmountFen += Number(o.total_amount_fen || 0);
     } else if (entry.status === 'Rejected') {
       rejectedCount++;
+    } else if (entry.status === 'Cancelled') {
+      cancelledCount++;
     } else {
       pendingCount++;
     }
@@ -1198,6 +1425,7 @@ function queryOrders(searchParams) {
       total_count: items.length,
       accepted_count: acceptedCount,
       rejected_count: rejectedCount,
+      cancelled_count: cancelledCount,
       pending_count: pendingCount,
       accepted_amount_fen: acceptedAmountFen
     }
@@ -1334,13 +1562,16 @@ function formatSourceStoreName(storeId) {
 
 /** 生成带 UTF-8 BOM 的 Excel 友好 CSV 字节流（底部附带月度抽成结算汇总） */
 function buildOrdersCsvBuffer(orders, settlement, periodLabel) {
-  const header = ['订单号', '下单时间', '来源门店', '机位', '合作商户ID', '合作商户名称', '菜品明细', '预计出餐(分)', '金额(元)', '状态', '备注', '拒单原因'];
-  const statusMap = { Accepted: '已接单', Rejected: '已拒单', Pending: '待接单', Timeout: '超时' };
+  const header = ['订单号', '下单时间', '来源门店', '机位', '合作商户ID', '合作商户名称', '菜品明细', '预计出餐(分)', '金额(元)', '状态', '备注', '拒单/取消原因'];
+  const statusMap = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
   const lines = [header.map(csvCell).join(',')];
 
   for (const o of orders) {
     const itemsText = (o.items || []).map((it) => `${it.name || ''}x${it.amount || 1}`).join('；');
     const yuan = (Number(o.total_amount_fen || 0) / 100).toFixed(2);
+    const reasonText = o.status === 'Cancelled'
+      ? (o.cancel_reason ? `取消:${o.cancel_reason}` : '前台取消')
+      : (o.reject_reason || '');
     lines.push([
       '\t' + (o.order_sn || ''),
       formatDateTimeLocal(o.created_at),
@@ -1353,7 +1584,7 @@ function buildOrdersCsvBuffer(orders, settlement, periodLabel) {
       yuan,
       statusMap[o.status] || o.status,
       o.remark || '',
-      o.reject_reason || ''
+      reasonText
     ].map(csvCell).join(','));
   }
 
@@ -2198,6 +2429,30 @@ async function handleFrontdeskApi(req, res, reqUrl) {
     return;
   }
 
+  if (p === '/api/frontdesk/cancel' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+      return;
+    }
+    const defaultSrc = (config.sourceStoreNames && Object.keys(config.sourceStoreNames)[0]) || 'store_front_01';
+    const sourceStoreId = String(body.source_store_id || defaultSrc).trim() || defaultSrc;
+    const orderSn = String(body.order_sn || '').trim();
+    const reason = String(body.cancel_reason || body.reason || '').trim();
+    const result = cancelOrderFromFrontdesk(sourceStoreId, orderSn, reason, {
+      operator: body.operator || sourceStoreId,
+      allowAdmin: isAdminAuthorized(req, reqUrl)
+    });
+    if (!result.ok) {
+      sendJsonResponse(res, result.statusCode || 400, { ok: false, error: result.message });
+      return;
+    }
+    sendJsonResponse(res, 200, result);
+    return;
+  }
+
   sendJsonResponse(res, 404, { ok: false, error: '未知前台接口' });
 }
 
@@ -2410,6 +2665,7 @@ if (config.wssPort > 0 && config.tlsCertPath && config.tlsKeyPath) {
 }
 
 function shutdown() {
+  isShuttingDown = true;
   log('INFO', '正在关闭中转服务...');
   for (const session of Array.from(clients.values())) {
     closeClient(session, 1001, 'Server shutting down');

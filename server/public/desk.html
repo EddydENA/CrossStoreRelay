@@ -37,6 +37,7 @@
     .badge-Pending { background: #fef9c3; color: #854d0e; }
     .badge-Accepted { background: #dcfce7; color: #166534; }
     .badge-Rejected { background: #fee2e2; color: #991b1b; }
+    .badge-Cancelled { background: #e2e8f0; color: #475569; }
     .link-btn {
       color: #e2e8f0;
       text-decoration: none;
@@ -150,6 +151,7 @@
     }
     .order-card.Accepted { border-left-color: #16a34a; background: #f0fdf4; }
     .order-card.Rejected { border-left-color: #dc2626; background: #fef2f2; }
+    .order-card.Cancelled { border-left-color: #64748b; background: #f1f5f9; opacity: 0.92; }
     .order-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: bold; margin-bottom: 6px; font-size: 14px; }
     .order-body { font-size: 13px; line-height: 1.6; color: #1f2937; }
     .order-meta { font-size: 12px; color: #64748b; margin-top: 5px; }
@@ -257,6 +259,32 @@
         <span style="font-size:12px;color:#64748b;">黄：待接单　绿：已接单　红：已拒单</span>
       </div>
       <div id="liveList" class="empty">连接后实时展示订单回执状态</div>
+    </div>
+  </div>
+
+  <div id="cancelModal" style="position:fixed;inset:0;background:rgba(15,23,42,0.6);display:none;align-items:center;justify-content:center;z-index:999;padding:16px;">
+    <div style="background:#fff;border-radius:10px;padding:18px 20px;width:100%;max-width:420px;box-shadow:0 10px 30px rgba(0,0,0,0.25);">
+      <h3 style="margin:0 0 10px 0;font-size:16px;color:#991b1b;">前台强制取消订单</h3>
+      <div id="cancelModalWarn" style="font-size:13px;color:#334155;margin-bottom:10px;line-height:1.5;"></div>
+      <div class="form-row">
+        <label>取消原因</label>
+        <select id="cancelReasonSelect" style="width:100%;">
+          <option value="顾客点错了 / 选错菜">顾客点错了 / 选错菜</option>
+          <option value="顾客临时离开 / 不点了">顾客临时离开 / 不点了</option>
+          <option value="菜品沟通有误">菜品沟通有误</option>
+          <option value="重复下单">重复下单</option>
+          <option value="超时未接取消">超时未接取消</option>
+          <option value="__custom__">自定义原因...</option>
+        </select>
+      </div>
+      <div class="form-row" id="cancelCustomWrap" style="display:none;">
+        <label>自定义原因</label>
+        <input id="cancelReasonCustom" type="text" placeholder="请输入取消原因" style="width:100%;" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" class="btn btn-gray" id="btnCancelModalClose">返回</button>
+        <button type="button" class="btn btn-red" id="btnCancelModalConfirm">确认强制取消</button>
+      </div>
     </div>
   </div>
 
@@ -414,23 +442,96 @@
           return (orders[b].created_at || 0) - (orders[a].created_at || 0);
         });
         liveList.className = '';
-        var stMap = { Pending: '待接单', Accepted: '已接单', Rejected: '已拒单', Timeout: '超时' };
+        var stMap = { Pending: '待接单', Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Timeout: '超时' };
         liveList.innerHTML = keys.slice(0, 30).map(function (k) {
           var o = orders[k];
           var itemsHtml = (o.items || []).map(function (it) {
             return esc(it.name) + '×' + esc(it.amount || 1);
           }).join('、');
-          var rej = o.reject_reason ? (' | <b style="color:#dc2626;">拒单：' + esc(o.reject_reason) + '</b>') : '';
+          var rej = '';
+          if (o.status === 'Cancelled') {
+            rej = ' | <b style="color:#9f1239;">取消：' + esc(o.cancel_reason || '前台取消订单') + '</b>';
+          } else if (o.reject_reason) {
+            rej = ' | <b style="color:#dc2626;">拒单：' + esc(o.reject_reason) + '</b>';
+          }
+          var canCancel = (o.status === 'Pending' || o.status === 'Accepted');
+          var cancelBtn = canCancel
+            ? ' <button type="button" class="btn btn-red btn-sm" style="margin-left:6px;" onclick="window.__openCancelModal(\'' + esc(o.order_sn) + '\')">取消订单</button>'
+            : '';
           return '<div class="order-card ' + esc(o.status) + '">' +
             '<div class="order-head">' +
             '<span>' + esc(o.computer_name || '吧台') + ' · ' + esc(o.merchant_name || o.target_store_id) + '</span>' +
-            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span>' + (o.ready_at ? ' <span class="badge" style="background:#ccfbf1;color:#115e59;">已出餐</span>' : '') + '</span>' +
+            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span>' + (o.ready_at && o.status === 'Accepted' ? ' <span class="badge" style="background:#ccfbf1;color:#115e59;">已出餐</span>' : '') + cancelBtn + '</span>' +
             '</div>' +
             '<div class="order-body">' + itemsHtml + '</div>' +
             '<div class="order-meta">单号：' + esc(o.order_sn) + ' | ' + esc(fmtTime(o.created_at)) + (o.remark ? (' | 备注：' + esc(o.remark)) : '') + rej + '</div>' +
             '</div>';
         }).join('');
       }
+
+      var cancellingOrderSn = '';
+      var cancelModal = document.getElementById('cancelModal');
+      var cancelReasonSelect = document.getElementById('cancelReasonSelect');
+      var cancelCustomWrap = document.getElementById('cancelCustomWrap');
+      var cancelReasonCustom = document.getElementById('cancelReasonCustom');
+
+      cancelReasonSelect.onchange = function () {
+        cancelCustomWrap.style.display = this.value === '__custom__' ? 'block' : 'none';
+        if (this.value === '__custom__') cancelReasonCustom.focus();
+      };
+      document.getElementById('btnCancelModalClose').onclick = function () {
+        cancelModal.style.display = 'none';
+        cancellingOrderSn = '';
+      };
+      window.__openCancelModal = function (sn) {
+        var o = orders[sn];
+        if (!o || (o.status !== 'Pending' && o.status !== 'Accepted')) return;
+        cancellingOrderSn = sn;
+        cancelReasonSelect.value = '顾客点错了 / 选错菜';
+        cancelReasonCustom.value = '';
+        cancelCustomWrap.style.display = 'none';
+        document.getElementById('cancelModalWarn').innerHTML = o.status === 'Accepted'
+          ? ('<b style="color:#dc2626;">⚠ 注意：商户已接单！</b><br/>取消单号 <b>' + esc(sn) + '</b> 后将立即向商户强推停单提醒，请同时确认后厨已停止制作。')
+          : ('确认取消待接单 <b>' + esc(sn) + '</b> 吗？取消后商户端将同步移除并剔除账目。');
+        cancelModal.style.display = 'flex';
+      };
+      document.getElementById('btnCancelModalConfirm').onclick = function () {
+        if (!cancellingOrderSn) return;
+        var token = tokenEl.value.trim();
+        var storeId = storeIdEl.value.trim() || 'store_front_01';
+        var reason = cancelReasonSelect.value === '__custom__'
+          ? cancelReasonCustom.value.trim()
+          : cancelReasonSelect.value;
+        if (!reason) { showAlert('请输入自定义取消原因', true); return; }
+        var btn = this;
+        btn.disabled = true;
+        fetch('/api/frontdesk/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+          body: JSON.stringify({
+            source_store_id: storeId,
+            order_sn: cancellingOrderSn,
+            cancel_reason: reason
+          })
+        }).then(function (res) {
+          return res.json().then(function (data) {
+            if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+            return data;
+          });
+        }).then(function (data) {
+          if (data.order) {
+            orders[data.order.order_sn] = data.order;
+            renderOrders();
+          }
+          cancelModal.style.display = 'none';
+          cancellingOrderSn = '';
+          showAlert(data.message || '订单已取消', data.delivered_count === 0);
+        }).catch(function (err) {
+          showAlert('取消失败：' + err.message, true);
+        }).finally(function () {
+          btn.disabled = false;
+        });
+      };
 
       function loadMerchants() {
         var token = tokenEl.value.trim();
@@ -521,6 +622,14 @@
               }
               if (chkReadyAlert.checked) {
                 showAlert('商户已出餐，请前往自提：' + (rd.computer_name || '吧台') + ' / ' + rd.order_sn, false);
+              }
+            } else if (msg.type === 'order_cancelled' && msg.payload) {
+              var c = msg.payload;
+              if (orders[c.order_sn]) {
+                orders[c.order_sn].status = 'Cancelled';
+                orders[c.order_sn].cancel_reason = c.cancel_reason || '前台取消订单';
+                orders[c.order_sn].cancelled_at = c.cancelled_at || Math.floor(Date.now() / 1000);
+                renderOrders();
               }
             }
           } catch (e) {}

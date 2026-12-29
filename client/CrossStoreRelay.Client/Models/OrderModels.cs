@@ -14,7 +14,8 @@ namespace CrossStoreRelay.Client.Models
         Pending = 1,
         Accepted = 2,
         Rejected = 3,
-        Timeout = 4
+        Timeout = 4,
+        Cancelled = 5
     }
 
     /// <summary>
@@ -90,6 +91,9 @@ namespace CrossStoreRelay.Client.Models
         public string Remark { get; set; }
         public OrderStatus Status { get; set; }
         public string RejectReason { get; set; }
+        public string CancelReason { get; set; }
+        public long CancelledAt { get; set; }
+        public bool WasAccepted { get; set; }
         public long CreatedAt { get; set; }
         public long UpdatedAt { get; set; }
         public string SourceName { get; set; }
@@ -111,6 +115,9 @@ namespace CrossStoreRelay.Client.Models
             Remark = "";
             Status = OrderStatus.Created;
             RejectReason = "";
+            CancelReason = "";
+            CancelledAt = 0;
+            WasAccepted = false;
             CreatedAt = JsonHelper.UnixNow();
             UpdatedAt = CreatedAt;
             SourceName = "";
@@ -121,11 +128,11 @@ namespace CrossStoreRelay.Client.Models
         }
 
         /// <summary>
-        /// 是否处于终态（已接单或已拒单）。
+        /// 是否处于终态（已接单、已拒单或已取消）。
         /// </summary>
         public bool IsTerminal
         {
-            get { return Status == OrderStatus.Accepted || Status == OrderStatus.Rejected; }
+            get { return Status == OrderStatus.Accepted || Status == OrderStatus.Rejected || Status == OrderStatus.Cancelled; }
         }
 
         /// <summary>
@@ -149,6 +156,7 @@ namespace CrossStoreRelay.Client.Models
                 case OrderStatus.Pending: return "已转发/待接单";
                 case OrderStatus.Accepted: return IsReady ? "已接单 · 已出餐" : "商家已接单";
                 case OrderStatus.Rejected: return "商家已拒单";
+                case OrderStatus.Cancelled: return "已取消";
                 case OrderStatus.Timeout: return "超时未接单";
                 default: return Status.ToString();
             }
@@ -265,6 +273,9 @@ namespace CrossStoreRelay.Client.Models
             d["remark"] = Remark ?? "";
             d["status"] = Status.ToString();
             d["reject_reason"] = RejectReason ?? "";
+            d["cancel_reason"] = CancelReason ?? "";
+            d["cancelled_at"] = CancelledAt;
+            d["was_accepted"] = WasAccepted;
             d["created_at"] = CreatedAt;
             d["updated_at"] = UpdatedAt;
             d["estimated_prep_minutes"] = EstimatePrepMinutes();
@@ -294,6 +305,9 @@ namespace CrossStoreRelay.Client.Models
             o.TotalAmountFen = JsonHelper.GetLong(dict, "total_amount_fen", 0);
             o.Remark = JsonHelper.GetString(dict, "remark");
             o.RejectReason = JsonHelper.GetString(dict, "reject_reason");
+            o.CancelReason = JsonHelper.GetString(dict, "cancel_reason");
+            o.CancelledAt = JsonHelper.GetLong(dict, "cancelled_at", 0);
+            o.WasAccepted = JsonHelper.GetBool(dict, "was_accepted", false);
             o.CreatedAt = JsonHelper.GetLong(dict, "created_at", JsonHelper.UnixNow());
             o.UpdatedAt = JsonHelper.GetLong(dict, "updated_at", o.CreatedAt);
             o.EstimatedPrepMinutes = JsonHelper.GetInt(dict, "estimated_prep_minutes", 0);

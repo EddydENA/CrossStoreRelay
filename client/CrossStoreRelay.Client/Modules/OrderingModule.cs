@@ -784,6 +784,66 @@ namespace CrossStoreRelay.Client.Modules
         }
 
         /// <summary>
+        /// 网吧前台强制取消订单（支持取消 Pending 或 Accepted 订单），向商户强推 order_cancel 停单指令。
+        /// </summary>
+        public bool FrontdeskCancelOrder(string orderSn, string reason, out string error)
+        {
+            error = "";
+            if (string.IsNullOrEmpty(orderSn))
+            {
+                error = "请先选择一条订单";
+                return false;
+            }
+            string cleanReason = string.IsNullOrEmpty(reason) ? "前台取消订单" : reason.Trim();
+            if (cleanReason.Length > 120) cleanReason = cleanReason.Substring(0, 120);
+
+            OrderRecord rec;
+            bool wasAccepted = false;
+            long now = JsonHelper.UnixNow();
+            lock (_ordersLock)
+            {
+                if (!_orders.TryGetValue(orderSn, out rec))
+                {
+                    error = "未找到该订单";
+                    return false;
+                }
+                if (rec.Status == OrderStatus.Rejected)
+                {
+                    error = "订单已被商户拒单，无需再取消";
+                    return false;
+                }
+                if (rec.Status == OrderStatus.Cancelled)
+                {
+                    error = "订单已处于取消状态";
+                    return false;
+                }
+                wasAccepted = (rec.Status == OrderStatus.Accepted);
+                rec.WasAccepted = wasAccepted;
+                rec.Status = OrderStatus.Cancelled;
+                rec.CancelReason = cleanReason;
+                rec.CancelledAt = now;
+                rec.UpdatedAt = now;
+                _autoAcceptDeadlines.Remove(orderSn);
+            }
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["order_sn"] = rec.OrderSn;
+            payload["source_store_id"] = rec.SourceStoreId;
+            payload["target_store_id"] = rec.TargetStoreId;
+            payload["cancel_reason"] = rec.CancelReason;
+            payload["operator"] = _config.StoreId;
+
+            ProtocolMessage msg = ProtocolMessage.Create("order_cancel", _config.StoreId, _config.Role, payload);
+            msg.source_store_id = rec.SourceStoreId;
+            msg.target_store_id = rec.TargetStoreId;
+            _core.SendOrEnqueue(msg);
+
+            Logger.Info("前台已发起取消订单: sn=" + rec.OrderSn + " 原状态=" + (wasAccepted ? "Accepted" : "Pending") + " 原因=" + rec.CancelReason);
+            RaiseOrderChanged(rec);
+            return true;
+        }
+
+        /// <summary>
         /// 应用来自远端的状态更新（带防状态回退终态锁）。
         /// </summary>
         public bool ApplyRemoteStatus(string orderSn, OrderStatus newStatus, string rejectReason)
@@ -977,6 +1037,65 @@ namespace CrossStoreRelay.Client.Modules
                     }
                 }
             }
+            else if (msg.type == "order_cancelled")
+            {
+                string sn = JsonHelper.GetString(msg.payload, "order_sn");
+                string reason = JsonHelper.GetString(msg.payload, "cancel_reason");
+                bool wasAccepted = JsonHelper.GetBool(msg.payload, "was_accepted", false);
+                long cancelledAt = JsonHelper.GetLong(msg.payload, "cancelled_at", JsonHelper.UnixNow());
+                if (!string.IsNullOrEmpty(sn))
+                {
+                    OrderRecord rec = null;
+                    bool changed = false;
+                    lock (_ordersLock)
+                    {
+                        _autoAcceptDeadlines.Remove(sn);
+                        if (_orders.TryGetValue(sn, out rec) && rec.Status != OrderStatus.Cancelled)
+                        {
+                            if (rec.Status == OrderStatus.Accepted) wasAccepted = true;
+                            rec.WasAccepted = wasAccepted;
+                            rec.Status = OrderStatus.Cancelled;
+                            rec.CancelReason = string.IsNullOrEmpty(reason) ? "前台取消订单" : reason;
+                            rec.CancelledAt = cancelledAt;
+                            rec.UpdatedAt = cancelledAt;
+                            changed = true;
+                        }
+                    }
+                    if (rec != null && changed)
+                    {
+                        bool isMerchantRole = string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase);
+                        if (isMerchantRole)
+                        {
+                            _core.Audio.EnqueueOrderCancelled();
+                            string alertTitle = wasAccepted
+                                ? "紧急停单！前台已取消已接单，请立即停止制作"
+                                : "前台已取消待接单";
+                            RaiseCriticalAlert(alertTitle, rec);
+                        }
+                        RaiseOrderChanged(rec);
+                    }
+                }
+            }
+            else if (msg.type == "order_cancel_ack")
+            {
+                string sn = JsonHelper.GetString(msg.payload, "order_sn");
+                bool ok = JsonHelper.GetBool(msg.payload, "ok", false);
+                bool wasAccepted = JsonHelper.GetBool(msg.payload, "was_accepted", false);
+                int deliveredCount = JsonHelper.GetInt(msg.payload, "delivered_count", -1);
+                string ackMsg = JsonHelper.GetString(msg.payload, "message");
+                OrderRecord rec = GetOrder(sn);
+                if (!ok)
+                {
+                    Logger.Warn("取消订单回执失败: sn=" + sn + " msg=" + ackMsg);
+                    if (rec != null) RaiseCriticalAlert("取消指令失败：" + ackMsg, rec);
+                }
+                else if (wasAccepted && deliveredCount == 0 && rec != null)
+                {
+                    Logger.Warn("已接单取消未实时送达（商户离线）: sn=" + sn);
+                    _core.Audio.EnqueueRejected();
+                    RaiseCriticalAlert("商户当前离线！取消未送达，请立即电话通知停止制作", rec);
+                }
+            }
             else if (msg.type == "order_status_update")
             {
                 string sn = JsonHelper.GetString(msg.payload, "order_sn");
@@ -1046,10 +1165,14 @@ namespace CrossStoreRelay.Client.Modules
                             _orders[rec.OrderSn] = rec;
                             updated = true;
                         }
-                        else if (!existing.IsTerminal && rec.IsTerminal)
+                        else if ((!existing.IsTerminal && rec.IsTerminal) ||
+                                 (existing.Status == OrderStatus.Accepted && rec.Status == OrderStatus.Cancelled))
                         {
                             existing.Status = rec.Status;
                             existing.RejectReason = rec.RejectReason;
+                            existing.CancelReason = rec.CancelReason;
+                            existing.CancelledAt = rec.CancelledAt;
+                            existing.WasAccepted = rec.WasAccepted;
                             existing.UpdatedAt = rec.UpdatedAt;
                             if (rec.ReadyAt > 0) existing.ReadyAt = rec.ReadyAt;
                             rec = existing;

@@ -245,18 +245,109 @@ namespace CrossStoreRelay.Client.DataSources
         }
 
         /// <summary>
-        /// 自动兼容 UTF-8 与中文 Windows 常见 GBK(936) 编码。
+        /// 剥离热敏小票常见的 ESC/POS 控制指令（如初始化 ESC @、对齐 ESC a n、加粗 ESC E n、
+        /// 切纸 GS V m [n]、汉字模式 FS &/FS .、字号 GS ! n、开钱箱 ESC p m t1 t2 等），
+        /// 仅保留可读文本与换行符，确保 Generic/Text Only 或 ESC/POS 虚拟驱动都能干净解析。
+        /// </summary>
+        public static byte[] StripEscPosControlCodes(byte[] raw)
+        {
+            if (raw == null || raw.Length == 0) return new byte[0];
+            List<byte> cleaned = new List<byte>(raw.Length);
+            int i = 0;
+            while (i < raw.Length)
+            {
+                byte b = raw[i];
+                if (b == 0x1B) // ESC
+                {
+                    if (i + 1 >= raw.Length) break;
+                    byte cmd = raw[i + 1];
+                    if (cmd == 0x20 || cmd == 0x21 || cmd == 0x2D || cmd == 0x33 ||
+                        cmd == 0x45 || cmd == 0x47 || cmd == 0x4A || cmd == 0x4D ||
+                        cmd == 0x52 || cmd == 0x56 || cmd == 0x61 || cmd == 0x64 ||
+                        cmd == 0x74 || cmd == 0x7B)
+                    {
+                        i += 3;
+                    }
+                    else if (cmd == 0x24 || cmd == 0x5C)
+                    {
+                        i += 4;
+                    }
+                    else if (cmd == 0x70)
+                    {
+                        i += 5;
+                    }
+                    else if (cmd == 0x44)
+                    {
+                        i += 2;
+                        while (i < raw.Length && raw[i] != 0x00) i++;
+                        i++;
+                    }
+                    else
+                    {
+                        i += 2;
+                    }
+                    continue;
+                }
+                if (b == 0x1D) // GS
+                {
+                    if (i + 1 >= raw.Length) break;
+                    byte cmd = raw[i + 1];
+                    if (cmd == 0x56)
+                    {
+                        if (i + 2 < raw.Length && (raw[i + 2] == 65 || raw[i + 2] == 66))
+                            i += 4;
+                        else
+                            i += 3;
+                    }
+                    else if (cmd == 0x21 || cmd == 0x42 || cmd == 0x48 || cmd == 0x4C ||
+                             cmd == 0x57 || cmd == 0x66 || cmd == 0x68 || cmd == 0x77)
+                    {
+                        i += (cmd == 0x4C || cmd == 0x57) ? 4 : 3;
+                    }
+                    else
+                    {
+                        i += 2;
+                    }
+                    continue;
+                }
+                if (b == 0x1C) // FS
+                {
+                    if (i + 1 >= raw.Length) break;
+                    byte cmd = raw[i + 1];
+                    if (cmd == 0x21 || cmd == 0x2D || cmd == 0x53)
+                    {
+                        i += (cmd == 0x53) ? 4 : 3;
+                    }
+                    else
+                    {
+                        i += 2;
+                    }
+                    continue;
+                }
+                if (b == 0x0D || b == 0x0A || b == 0x09 || b >= 0x20)
+                {
+                    cleaned.Add(b);
+                }
+                i++;
+            }
+            return cleaned.ToArray();
+        }
+
+        /// <summary>
+        /// 自动兼容 UTF-8 与中文 Windows 常见 GBK(936) 编码（解码前先清洗 ESC/POS 控制码）。
         /// </summary>
         private static string DecodeSmart(byte[] raw)
         {
+            byte[] stripped = StripEscPosControlCodes(raw);
+            if (stripped.Length == 0) return "";
             try
             {
                 UTF8Encoding strictUtf8 = new UTF8Encoding(false, true);
-                return strictUtf8.GetString(raw);
+                return strictUtf8.GetString(stripped);
             }
             catch (DecoderFallbackException)
             {
-                return Encoding.GetEncoding(936).GetString(raw);
+                return Encoding.GetEncoding(936).GetString(stripped);
             }
         }
 

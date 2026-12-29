@@ -14,5 +14,6 @@
   "heartbeatTimeoutMs": 45000,
   "heartbeatCheckIntervalMs": 10000,
   "maxCachedOrders": 50000,
+  "alertWebhookUrl": "",
   "stores": []
 }

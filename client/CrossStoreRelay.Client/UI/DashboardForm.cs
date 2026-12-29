@@ -177,6 +177,10 @@ namespace CrossStoreRelay.Client.UI
                 Button btnResend = MakeButton("重发选中订单", Color.FromArgb(217, 119, 6));
                 btnResend.Click += OnResendClick;
                 flow.Controls.Add(btnResend);
+
+                Button btnCancel = MakeButton("取消订单", Color.FromArgb(190, 18, 60));
+                btnCancel.Click += OnCancelOrderClick;
+                flow.Controls.Add(btnCancel);
             }
 
             _btnArchive = MakeButton("归档订单", Color.FromArgb(100, 116, 139));
@@ -261,7 +265,7 @@ namespace CrossStoreRelay.Client.UI
             _orderGrid.Columns.Add("PrepTime", "预计出餐");
             _orderGrid.Columns.Add("TotalYuan", "金额(元)");
             _orderGrid.Columns.Add("Status", "状态");
-            _orderGrid.Columns.Add("Remark", "备注/拒单原因");
+            _orderGrid.Columns.Add("Remark", "备注/拒单或取消原因");
             _orderGrid.Columns.Add("Time", "时间");
 
             _orderGrid.Columns["OrderSn"].FillWeight = 15;
@@ -408,7 +412,12 @@ namespace CrossStoreRelay.Client.UI
             {
                 bool isArchived = _ordering.IsArchived(o.OrderSn);
                 string remark = o.Remark ?? "";
-                if (!string.IsNullOrEmpty(o.RejectReason))
+                if (o.Status == OrderStatus.Cancelled)
+                {
+                    string cText = string.IsNullOrEmpty(o.CancelReason) ? "前台取消订单" : o.CancelReason;
+                    remark = (string.IsNullOrEmpty(remark) ? "" : (remark + " | ")) + "取消:" + cText;
+                }
+                else if (!string.IsNullOrEmpty(o.RejectReason))
                 {
                     remark = (string.IsNullOrEmpty(remark) ? "" : (remark + " | ")) + "拒单:" + o.RejectReason;
                 }
@@ -443,6 +452,11 @@ namespace CrossStoreRelay.Client.UI
                         row.DefaultCellStyle.BackColor = Color.FromArgb(220, 252, 231);
                         row.DefaultCellStyle.ForeColor = Color.FromArgb(20, 83, 45);
                     }
+                }
+                else if (o.Status == OrderStatus.Cancelled)
+                {
+                    row.DefaultCellStyle.BackColor = Color.FromArgb(226, 232, 240);
+                    row.DefaultCellStyle.ForeColor = Color.FromArgb(159, 18, 57);
                 }
                 else if (o.Status == OrderStatus.Rejected || o.Status == OrderStatus.Timeout)
                 {
@@ -561,7 +575,15 @@ namespace CrossStoreRelay.Client.UI
                 return;
             }
 
-            string reason = PromptText("拒单原因", "请输入拒单原因：", "食材售罄");
+            string[] presets = new string[]
+            {
+                "食材售罄",
+                "后厨繁忙暂无法出餐",
+                "已打烊/暂停接单",
+                "该口味暂缺",
+                "菜品临时下架"
+            };
+            string reason = PromptReasonDialog("选择拒单原因", "请选择拒单原因（或选自定义原因填写）：", presets);
             if (reason == null) return;
 
             string err;
@@ -569,6 +591,57 @@ namespace CrossStoreRelay.Client.UI
             {
                 MessageBox.Show(err, "操作被阻止", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private void OnCancelOrderClick(object sender, EventArgs e)
+        {
+            string sn = GetSelectedOrderSn();
+            if (string.IsNullOrEmpty(sn))
+            {
+                MessageBox.Show("请先选择一条要取消的订单", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            OrderRecord rec = _ordering.GetOrder(sn);
+            if (rec == null)
+            {
+                MessageBox.Show("未找到该订单", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (rec.Status == OrderStatus.Rejected || rec.Status == OrderStatus.Cancelled)
+            {
+                MessageBox.Show("订单已处于「" + rec.GetStatusText() + "」状态，无需再取消", "防误操作锁", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (rec.Status == OrderStatus.Accepted)
+            {
+                DialogResult confirm = MessageBox.Show(
+                    "注意：合作商户已接单！\r\n确定要向商户强推取消指令吗？（单号：" + sn + "）\r\n取消后请同时确认后厨已停止制作。",
+                    "二次确认：取消已接单",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (confirm != DialogResult.Yes) return;
+            }
+
+            string[] presets = new string[]
+            {
+                "顾客点错了 / 选错菜",
+                "顾客临时离开 / 不点了",
+                "菜品沟通有误",
+                "重复下单",
+                "超时未接取消"
+            };
+            string reason = PromptReasonDialog("前台取消订单", "请选择取消原因（或选自定义原因填写）：", presets);
+            if (reason == null) return;
+
+            string err;
+            if (!_ordering.FrontdeskCancelOrder(sn, reason, out err))
+            {
+                MessageBox.Show(err, "取消失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            _lblBanner.BackColor = Color.FromArgb(226, 232, 240);
+            _lblBanner.ForeColor = Color.FromArgb(159, 18, 57);
+            _lblBanner.Text = "已发起强制取消：" + sn + "（原因：" + reason + "）";
         }
 
         private void OnReprintClick(object sender, EventArgs e)
@@ -796,45 +869,73 @@ namespace CrossStoreRelay.Client.UI
             }
         }
 
-        private static string PromptText(string title, string labelText, string defaultVal)
+        private static string PromptReasonDialog(string title, string labelText, string[] presets)
         {
             using (Form dlg = new Form())
             {
                 dlg.Text = title;
-                dlg.Size = new Size(360, 165);
+                dlg.Size = new Size(380, 200);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
+                dlg.Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular);
 
                 Label lbl = new Label();
                 lbl.Text = labelText;
-                lbl.Location = new Point(16, 16);
+                lbl.Location = new Point(16, 14);
                 lbl.AutoSize = true;
 
+                ComboBox cbo = new ComboBox();
+                cbo.DropDownStyle = ComboBoxStyle.DropDownList;
+                cbo.Location = new Point(16, 40);
+                cbo.Width = 330;
+                if (presets != null)
+                {
+                    foreach (string p in presets) cbo.Items.Add(p);
+                }
+                cbo.Items.Add("自定义原因...");
+                cbo.SelectedIndex = 0;
+
                 TextBox tb = new TextBox();
-                tb.Text = defaultVal;
-                tb.Location = new Point(16, 42);
-                tb.Width = 310;
+                tb.Location = new Point(16, 74);
+                tb.Width = 330;
+                tb.Enabled = false;
+                tb.Text = "";
+
+                cbo.SelectedIndexChanged += delegate(object s, EventArgs e)
+                {
+                    bool isCustom = (cbo.SelectedIndex == cbo.Items.Count - 1);
+                    tb.Enabled = isCustom;
+                    if (isCustom) tb.Focus();
+                };
 
                 Button ok = new Button();
                 ok.Text = "确定";
                 ok.DialogResult = DialogResult.OK;
-                ok.Location = new Point(166, 80);
+                ok.Location = new Point(186, 114);
 
                 Button cancel = new Button();
                 cancel.Text = "取消";
                 cancel.DialogResult = DialogResult.Cancel;
-                cancel.Location = new Point(251, 80);
+                cancel.Location = new Point(271, 114);
 
                 dlg.Controls.Add(lbl);
+                dlg.Controls.Add(cbo);
                 dlg.Controls.Add(tb);
                 dlg.Controls.Add(ok);
                 dlg.Controls.Add(cancel);
                 dlg.AcceptButton = ok;
                 dlg.CancelButton = cancel;
 
-                return dlg.ShowDialog() == DialogResult.OK ? tb.Text.Trim() : null;
+                while (true)
+                {
+                    if (dlg.ShowDialog() != DialogResult.OK) return null;
+                    bool isCustom = (cbo.SelectedIndex == cbo.Items.Count - 1);
+                    string val = isCustom ? tb.Text.Trim() : (cbo.SelectedItem != null ? cbo.SelectedItem.ToString() : "");
+                    if (!string.IsNullOrEmpty(val)) return val;
+                    MessageBox.Show("请填写自定义原因", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
         }
     }
