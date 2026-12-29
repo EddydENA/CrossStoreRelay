@@ -91,7 +91,8 @@ function createDefaultRules() {
       ShortPrepKeywords: ['薯条', '小吃', '饮品'],
       CommissionType: 'percent',
       CommissionRate: 0,
-      CommissionPerOrderYuan: 0
+      CommissionPerOrderYuan: 0,
+      DeliveryMethod: '商户配送至前台'
     }
   ];
 }
@@ -278,6 +279,12 @@ function parseNonNegativeYuan(val) {
   return Math.round(clamped * 100) / 100;
 }
 
+/** 规范化约定配送方式（最长 40 字，空值回退默认） */
+function normalizeDeliveryMethod(val) {
+  const s = String(val === undefined || val === null ? '' : val).trim();
+  return s ? s.slice(0, 40) : '商户配送至前台';
+}
+
 /** 格式化抽成方式与标准说明 */
 function formatCommissionLabel(type, rate, perOrderYuan) {
   if (normalizeCommissionType(type) === 'per_order') {
@@ -334,6 +341,7 @@ function normalizeRule(r) {
     CommissionType: normalizeCommissionType(rawType),
     CommissionRate: rate === null ? 0 : rate,
     CommissionPerOrderYuan: perOrderYuan === null ? 0 : perOrderYuan,
+    DeliveryMethod: normalizeDeliveryMethod(r.DeliveryMethod !== undefined ? r.DeliveryMethod : r.delivery_method),
     MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim()
   };
 }
@@ -511,6 +519,27 @@ function pushRulesToFrontdesk(targetSession) {
   return count;
 }
 
+/** 向在线合作商户实时推送最新档案（店名、约定配送方式、抽成标准） */
+function pushMerchantProfiles() {
+  let count = 0;
+  for (const client of clients.values()) {
+    if (!client.authenticated || client.role !== 'merchant') continue;
+    const rule = currentRules.find((r) => r.TargetStoreId === client.storeId);
+    if (!rule) continue;
+    const msg = buildEnvelope('merchant_profile_sync', {
+      merchant_name: rule.MerchantName || client.storeId,
+      delivery_method: normalizeDeliveryMethod(rule.DeliveryMethod),
+      commission_label: formatCommissionLabel(rule.CommissionType, rule.CommissionRate, rule.CommissionPerOrderYuan)
+    }, {
+      store_id: 'server',
+      target_store_id: client.storeId,
+      role: 'server'
+    });
+    if (sendJson(client, msg)) count++;
+  }
+  return count;
+}
+
 function tryAuthenticate(session, token, storeId, role) {
   const lockedSec = isIpLocked(session.ip);
   if (lockedSec > 0) {
@@ -570,12 +599,18 @@ function tryAuthenticate(session, token, storeId, role) {
   session.role = role;
   session.lastSeen = Date.now();
 
-  sendJson(session, buildEnvelope('auth_ok', {
+  const authOkPayload = {
     client_id: session.id,
     store_id: storeId,
     role: role,
     message: '鉴权成功'
-  }));
+  };
+  if (role === 'merchant') {
+    const mRule = currentRules.find((r) => r.TargetStoreId === storeId);
+    authOkPayload.merchant_name = mRule ? mRule.MerchantName : storeId;
+    authOkPayload.delivery_method = normalizeDeliveryMethod(mRule ? mRule.DeliveryMethod : '');
+  }
+  sendJson(session, buildEnvelope('auth_ok', authOkPayload));
   log('INFO', `客户端上线: ${session.id} store=${storeId} role=${role} ip=${session.ip} 在线=${clients.size}`);
 
   // 重连后下发最近订单状态快照
@@ -1386,6 +1421,7 @@ async function handleMerchantApi(req, res, reqUrl) {
     const configuredRate = matchedRule ? (matchedRule.CommissionRate || 0) : 0;
     const configuredPerYuan = matchedRule ? (matchedRule.CommissionPerOrderYuan || 0) : 0;
     const configuredLabel = formatCommissionLabel(configuredType, configuredRate, configuredPerYuan);
+  const configuredDelivery = normalizeDeliveryMethod(matchedRule ? matchedRule.DeliveryMethod : '');
 
     const isolatedParams = new URLSearchParams();
     isolatedParams.set('merchant', storeId);
@@ -1496,6 +1532,7 @@ async function handleMerchantApi(req, res, reqUrl) {
   const configuredRate = matchedRule ? (matchedRule.CommissionRate || 0) : 0;
   const configuredPerYuan = matchedRule ? (matchedRule.CommissionPerOrderYuan || 0) : 0;
   const configuredLabel = formatCommissionLabel(configuredType, configuredRate, configuredPerYuan);
+  const configuredDelivery = normalizeDeliveryMethod(matchedRule ? matchedRule.DeliveryMethod : '');
 
   // 强制覆写 merchant 参数为当前 store_id，严防跨商户越权查询及篡改任何抽成参数
   const isolatedParams = new URLSearchParams(reqUrl.searchParams.toString());
@@ -1518,6 +1555,7 @@ async function handleMerchantApi(req, res, reqUrl) {
       commission_rate: configuredRate,
       commission_per_order_yuan: configuredPerYuan,
       commission_label: configuredLabel,
+      delivery_method: configuredDelivery,
       period: result.period,
       summary: result.summary,
       settlement: settlement,
@@ -1751,7 +1789,8 @@ async function handleAdminApi(req, res, reqUrl) {
       currentRules = normalized;
       saveRules(currentRules);
       const pushed = pushRulesToFrontdesk(null);
-      log('INFO', `老板后台更新商户规则: 规则数=${currentRules.length} 已实时下发前台数=${pushed}`);
+      const pushedMerchants = pushMerchantProfiles();
+      log('INFO', `老板后台更新商户规则: 规则数=${currentRules.length} 已实时下发前台数=${pushed} 已通知商户数=${pushedMerchants}`);
       sendJsonResponse(res, 200, {
         ok: true,
         rules_count: currentRules.length,
@@ -1992,7 +2031,8 @@ async function handleFrontdeskApi(req, res, reqUrl) {
       merchant_name: r.MerchantName,
       match_keywords: Array.isArray(r.MatchKeywords) ? r.MatchKeywords : [],
       default_prep_minutes: r.DefaultPrepMinutes || 15,
-      short_prep_minutes: r.ShortPrepMinutes || 10
+      short_prep_minutes: r.ShortPrepMinutes || 10,
+      delivery_method: normalizeDeliveryMethod(r.DeliveryMethod)
     }));
     sendJsonResponse(res, 200, {
       ok: true,

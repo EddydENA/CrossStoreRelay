@@ -230,7 +230,10 @@
 <body>
   <header>
     <h1 id="pageTitle">合作商户接单与对账控制台</h1>
-    <span id="statusBadge" class="status-badge">未连接</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span id="deliveryBadge" style="padding:4px 10px;border-radius:12px;font-size:12px;background:#7c2d12;color:#ffedd5;border:1px solid #fdba74;">约定配送：-</span>
+      <span id="statusBadge" class="status-badge">未连接</span>
+    </div>
   </header>
 
   <div class="conn-panel">
@@ -333,6 +336,10 @@
           <div class="kpi-label">已拒单笔数</div>
           <div class="kpi-value" id="kpiRejected">0</div>
         </div>
+        <div class="kpi-card">
+          <div class="kpi-label">约定配送方式</div>
+          <div class="kpi-value" id="kpiDelivery" style="font-size:17px;">-</div>
+        </div>
       </div>
 
       <div class="panel">
@@ -395,6 +402,15 @@
 
       var pageTitle = document.getElementById('pageTitle');
       var statusBadge = document.getElementById('statusBadge');
+      var deliveryBadge = document.getElementById('deliveryBadge');
+      var currentDeliveryMethod = '';
+      function setDeliveryMethod(dm) {
+        var val = String(dm || '').trim();
+        currentDeliveryMethod = val;
+        if (deliveryBadge) deliveryBadge.textContent = '约定配送：' + (val || '-');
+        var kpiDel = document.getElementById('kpiDelivery');
+        if (kpiDel) kpiDel.textContent = val || '-';
+      }
       var wsUrlInput = document.getElementById('wsUrl');
       var storeIdInput = document.getElementById('storeId');
       var tokenInput = document.getElementById('token');
@@ -667,6 +683,9 @@
           document.getElementById('kpiRate').textContent = cLabel;
           document.getElementById('kpiComm').textContent = ((stl.commission_amount_fen || 0) / 100).toFixed(2);
           document.getElementById('kpiNet').textContent = ((stl.net_settlement_fen !== undefined ? stl.net_settlement_fen : (s.accepted_amount_fen || 0)) / 100).toFixed(2);
+          if (data.delivery_method) {
+            setDeliveryMethod(data.delivery_method);
+          }
           document.getElementById('kpiAccepted').textContent = s.accepted_count || 0;
           document.getElementById('kpiTotal').textContent = s.total_count || 0;
           document.getElementById('kpiRejected').textContent = s.rejected_count || 0;
@@ -781,6 +800,7 @@
           '已接单笔数：' + (tot.accepted_count || 0) + ' 笔',
           '已接单成交总额：¥' + ((tot.gross_amount_fen || 0) / 100).toFixed(2),
           '抽成标准：' + (d.commission_label || (d.commission_rate || 0) + '%'),
+          '约定配送方式：' + (d.delivery_method || currentDeliveryMethod || '-'),
           '网吧抽成：¥' + ((tot.commission_amount_fen || 0) / 100).toFixed(2),
           '抽成后实结金额：¥' + ((tot.net_settlement_fen || 0) / 100).toFixed(2)
         ].join('\n');
@@ -849,6 +869,7 @@
           '<div class="pr-title">跨店专送 · ' + escapeHtml(o.merchant_name || storeIdInput.value.trim()) + '</div>' +
           '<div class="pr-sep"></div>' +
           '<div class="pr-seat">机位：' + escapeHtml(o.computer_name || '吧台') + '</div>' +
+          (currentDeliveryMethod ? '<div>配送：' + escapeHtml(currentDeliveryMethod) + '</div>' : '') +
           (prep > 0 ? '<div><b>预计出餐：约 ' + prep + ' 分钟</b></div>' : '') +
           '<div>单号：' + escapeHtml(o.order_sn) + '</div>' +
           '<div>时间：' + escapeHtml(fmtTime(o.created_at)) + '</div>' +
@@ -1023,7 +1044,14 @@
             var msg = JSON.parse(ev.data);
             if (msg.type === 'auth_ok') {
               setBadge('在线 (' + storeId + ')', true);
+              if (msg.payload && msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
               loadReport();
+            } else if (msg.type === 'merchant_profile_sync' && msg.payload) {
+              if (msg.payload.merchant_name) {
+                pageTitle.textContent = msg.payload.merchant_name + ' — 合作商户接单与对账控制台';
+                document.title = msg.payload.merchant_name + ' — 合作商户接单与对账控制台';
+              }
+              if (msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
             } else if (msg.type === 'auth_error') {
               manualDisconnect = true;
               setBadge('鉴权失败', false);

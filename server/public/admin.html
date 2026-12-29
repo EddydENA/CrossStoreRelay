@@ -453,6 +453,22 @@
           <input type="number" id="rmCommissionVal" min="0" max="9999" step="0.1" value="0" />
         </div>
       </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>约定配送方式（商户端仅只读显示）</label>
+          <select id="rmDeliveryPreset" style="width:100%;">
+            <option value="商户配送至前台">商户配送至前台</option>
+            <option value="商户配送至机位/包间">商户配送至机位/包间</option>
+            <option value="前台安排自提">前台安排自提</option>
+            <option value="第三方跑腿配送">第三方跑腿配送</option>
+            <option value="自定义">自定义</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>自定义配送说明（选自定义时填写）</label>
+          <input type="text" id="rmDeliveryCustom" maxlength="40" placeholder="输入约定配送方式" disabled />
+        </div>
+      </div>
       <div class="form-row">
         <label>商户专属密钥（留空自动生成）</label>
         <div style="display:flex;gap:8px;">
@@ -656,6 +672,7 @@
             ? ('按每单固定 ¥' + Number(r.CommissionPerOrderYuan || 0).toFixed(2) + '/单')
             : ('按百分比 ' + (r.CommissionRate || 0) + '%');
           html += '<b>月结抽成方式：</b><span style="color:#1d4ed8;font-weight:bold;">' + esc(commText) + '</span><br/>';
+          html += '<b>约定配送方式：</b><span>' + esc(r.DeliveryMethod || '商户配送至前台') + '</span><br/>';
           var tokMask = r.MerchantToken ? (esc(String(r.MerchantToken).slice(0, 8)) + '****') : '未单独配置';
           html += '<b>专属接入密钥：</b><code>' + tokMask + '</code>';
           html += '</div></div>';
@@ -679,6 +696,13 @@
         document.getElementById('rmCommissionVal').max = isPer ? '9999' : '100';
       }
       document.getElementById('rmCommissionType').onchange = syncRuleModalCommLabel;
+
+      var DELIVERY_PRESETS = ['商户配送至前台', '商户配送至机位/包间', '前台安排自提', '第三方跑腿配送'];
+      function syncRuleModalDeliveryUi() {
+        var isCustom = document.getElementById('rmDeliveryPreset').value === '自定义';
+        document.getElementById('rmDeliveryCustom').disabled = !isCustom;
+      }
+      document.getElementById('rmDeliveryPreset').onchange = syncRuleModalDeliveryUi;
 
       function openRuleModal(idx) {
         editingIndex = idx;
@@ -704,6 +728,15 @@
           ? (r.CommissionPerOrderYuan !== undefined ? r.CommissionPerOrderYuan : 0)
           : (r.CommissionRate !== undefined ? r.CommissionRate : 0);
         document.getElementById('rmMerchantToken').value = r.MerchantToken || '';
+        var dm = String(r.DeliveryMethod || '商户配送至前台').trim();
+        if (DELIVERY_PRESETS.indexOf(dm) >= 0) {
+          document.getElementById('rmDeliveryPreset').value = dm;
+          document.getElementById('rmDeliveryCustom').value = '';
+        } else {
+          document.getElementById('rmDeliveryPreset').value = '自定义';
+          document.getElementById('rmDeliveryCustom').value = dm;
+        }
+        syncRuleModalDeliveryUi();
         syncRuleModalCommLabel();
         document.getElementById('ruleModal').className = 'overlay show';
       }
@@ -773,6 +806,13 @@
           CommissionType: cType,
           CommissionRate: cType === 'percent' ? Math.min(100, Math.round(cVal * 100) / 100) : (prevRule.CommissionRate || 0),
           CommissionPerOrderYuan: cType === 'per_order' ? Math.min(9999, Math.round(cVal * 100) / 100) : (prevRule.CommissionPerOrderYuan || 0),
+          DeliveryMethod: (function () {
+            var preset = document.getElementById('rmDeliveryPreset').value;
+            if (preset === '自定义') {
+              return document.getElementById('rmDeliveryCustom').value.trim().slice(0, 40) || '商户配送至前台';
+            }
+            return preset || '商户配送至前台';
+          })(),
           MerchantToken: document.getElementById('rmMerchantToken').value.trim()
         };
         if (editingIndex >= 0) rulesState[editingIndex] = rule;

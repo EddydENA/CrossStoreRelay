@@ -100,7 +100,17 @@ docker compose logs cross-store-relay
 
 数据与配置自动持久化在 `./server/data/`。也可在 `docker-compose.yml` 中按需设置 `RELAY_BRAND_NAME`、`RELAY_ADMIN_TOKEN`、`RELAY_TOKEN`。
 
-### 3. Linux 原生 systemd 一键部署（含每日备份）
+### 3. NAS（群晖 / 飞牛 / 威联通）Docker + 反向代理零成本部署
+
+家里或店里已有 NAS 时，可以直接省下云服务器费用，数据完全留在本地硬盘：
+1. 在 NAS 上运行 `docker compose up -d` 启动服务端。
+2. 在反向代理（群晖自带反代 / Lucky / Nginx Proxy Manager / 1Panel）中指向容器 `8080` 端口，并务必开启 **WebSocket 透传**（转发 `Upgrade` 与 `Connection: upgrade` 请求头）。
+3. **无公网 IPv4 方案**：
+   - 有公网 IPv6：使用 Lucky + DDNS + 反向代理即可免备案直连。
+   - 完全无公网 IP：在 NAS 与各门店设备安装 Tailscale / ZeroTier 虚拟局域网，直接用内网 IP 互联。
+4. 若合作商户使用老旧无补丁 Win7 桌面端，建议保留一条带密钥的 `ws://` 连接通道，避免旧系统 TLS 握手失败。
+
+### 4. Linux 原生 systemd 一键部署（含每日备份）
 
 ```bash
 sudo bash deploy/install-systemd.sh
@@ -112,7 +122,7 @@ sudo bash deploy/install-systemd.sh
 - 注册并启动 `systemd` 服务（开机自启、内存上限 256M）
 - 配置 `/etc/cron.d/cross-store-relay-backup`（每日 04:05 自动备份 `orders.jsonl` 与 `rules.json`，保留 30 天）
 
-### 4. 编译 Windows 桌面绿色包（兼容 Win7 SP1 32 位 ~ Win11）
+### 5. 编译 Windows 桌面绿色包（兼容 Win7 SP1 32 位 ~ Win11）
 
 在 Windows 上直接运行（无需安装 Visual Studio）：
 
@@ -166,7 +176,7 @@ curl -X POST http://127.0.0.1:8080/api/frontdesk/order \
 - **商户 `store_id`**：英文代号（如 `coffee_01`，定好后不要随意修改）
 - **合作商户店名**：如 `隔壁咖啡`（自动出现在小票抬头、看板和 Excel 结算单里）
 - **菜品关键词**：填写常用菜名（如 `生椰拿铁, 冰美式, 拿铁`），这些词会自动变成 `/desk` 页面上的**快捷点单按钮**
-- **出餐时长 / 月结抽成方式 / 商户专属密钥**：按实际合作条件填写，点击「**随机生成**」即可得到该店专属 `mch_...` 密钥
+- **出餐时长 / 月结抽成方式 / 约定配送方式 / 商户专属密钥**：按实际合作条件填写（约定配送方式如“商户配送至前台”、“前台安排自提”等仅总控台可修改，商户端只读展示），点击「**随机生成**」即可得到该店专属 `mch_...` 密钥
 
 ### 情况 B：商用收银软件（9100 虚拟打印机拦截）
 小票文本中通常不包含分类 ID，主要靠「**菜品关键词**」+「**排除关键词**」分流：
