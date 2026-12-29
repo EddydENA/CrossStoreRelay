@@ -1,0 +1,12 @@
+{
+  "name": "cross-store-relay-server",
+  "version": "1.0.0",
+  "description": "跨店轻量级呼叫与第三方点单中转服务端（零外部依赖 RFC 6455 WebSocket）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}

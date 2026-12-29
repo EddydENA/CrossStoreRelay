@@ -1,0 +1,18 @@
+{
+  "host": "0.0.0.0",
+  "wsPort": 8080,
+  "wssPort": 0,
+  "tlsCertPath": "",
+  "tlsKeyPath": "",
+  "brandName": "跨店点单",
+  "authToken": "change-me-frontdesk-token",
+  "adminToken": "change-me-admin-token",
+  "merchantTokens": {},
+  "sourceStoreNames": {
+    "store_front_01": "示例前台门店"
+  },
+  "heartbeatTimeoutMs": 45000,
+  "heartbeatCheckIntervalMs": 10000,
+  "maxCachedOrders": 50000,
+  "stores": []
+}

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x86</Platform>
+    <ProjectGuid>{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}</ProjectGuid>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>CrossStoreRelay.Client</RootNamespace>
+    <AssemblyName>CrossStoreRelay.Client</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <PlatformTarget>x86</PlatformTarget>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x86' ">
+    <PlatformTarget>x86</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>..\dist\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x86' ">
+    <PlatformTarget>x86</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Models\AppConfig.cs" />
+    <Compile Include="Models\OrderModels.cs" />
+    <Compile Include="Models\CallModels.cs" />
+    <Compile Include="Models\ProtocolMessage.cs" />
+    <Compile Include="Core\Logger.cs" />
+    <Compile Include="Core\ManagedWebSocketClient.cs" />
+    <Compile Include="Core\OfflineQueueStore.cs" />
+    <Compile Include="Core\AudioQueuePlayer.cs" />
+    <Compile Include="Core\AutoStartHelper.cs" />
+    <Compile Include="Core\ConfigHotReloader.cs" />
+    <Compile Include="Core\ReceiptPrinter.cs" />
+    <Compile Include="Core\CoreService.cs" />
+    <Compile Include="DataSources\IOrderDataSource.cs" />
+    <Compile Include="DataSources\ICallDataSource.cs" />
+    <Compile Include="DataSources\LogTailWatcher.cs" />
+    <Compile Include="DataSources\PandaWebLogOrderSource.cs" />
+    <Compile Include="DataSources\PandaTransferLogSource.cs" />
+    <Compile Include="DataSources\TcpPrintListener.cs" />
+    <Compile Include="DataSources\MockOrderSource.cs" />
+    <Compile Include="Modules\OrderingModule.cs" />
+    <Compile Include="Modules\CallingModule.cs" />
+    <Compile Include="UI\FloatingBallForm.cs" />
+    <Compile Include="UI\DashboardForm.cs" />
+    <Compile Include="UI\SettingsForm.cs" />
+    <Compile Include="UI\TrayManager.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+    <None Include="config.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

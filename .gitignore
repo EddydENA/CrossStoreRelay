@@ -1,0 +1,39 @@
+# 敏感配置与密钥
+server/config.json
+client/CrossStoreRelay.Client/config.json
+*密钥*
+*secret*
+*.env
+*.pem
+*.key
+*.crt
+
+# 运行期数据与日志
+server/data/
+server/backups/
+client/**/data/
+*.jsonl
+*.log
+*.pid
+
+# 编译产物与发布包
+client/dist/
+client/dist_*/
+client/**/bin/
+client/**/obj/
+*.exe
+*.dll
+*.pdb
+
+# 自定义音频（开源仓库不包含第三方参考人声）
+*.wav
+*.mp3
+
+# IDE 与系统文件
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+node_modules/

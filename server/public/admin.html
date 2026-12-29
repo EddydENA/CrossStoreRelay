@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>老板总控后台 — 跨店点单中转系统</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    header {
+      background: #0f172a;
+      color: #fff;
+      padding: 12px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    header h1 { margin: 0; font-size: 17px; }
+    .nav-tabs {
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      padding: 0 16px;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .nav-tab {
+      padding: 12px 18px;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      font-size: 14px;
+      font-weight: 500;
+      color: #475569;
+    }
+    .nav-tab.active {
+      color: #2563eb;
+      border-bottom-color: #2563eb;
+      font-weight: bold;
+    }
+    .container { max-width: 1180px; margin: 18px auto; padding: 0 14px; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: #fff;
+      border-radius: 10px;
+      padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+      border-left: 5px solid #2563eb;
+    }
+    .kpi-card.green { border-left-color: #16a34a; }
+    .kpi-card.yellow { border-left-color: #f59e0b; }
+    .kpi-card.red { border-left-color: #dc2626; }
+    .kpi-label { font-size: 12px; color: #64748b; margin-bottom: 6px; }
+    .kpi-value { font-size: 26px; font-weight: bold; color: #0f172a; }
+    .panel {
+      background: #fff;
+      border-radius: 10px;
+      padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+      margin-bottom: 16px;
+      overflow-x: auto;
+    }
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .panel-head h2 { margin: 0; font-size: 15px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      padding: 10px 8px;
+      text-align: left;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+    }
+    th { background: #f8fafc; color: #475569; font-weight: 600; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-online { background: #dcfce7; color: #166534; }
+    .badge-front { background: #dbeafe; color: #1e40af; }
+    .badge-merchant { background: #ffedd5; color: #9a3412; }
+    .badge-Pending { background: #fef9c3; color: #854d0e; }
+    .badge-Accepted { background: #dcfce7; color: #166534; }
+    .badge-Rejected { background: #fee2e2; color: #991b1b; }
+    .btn {
+      border: none;
+      border-radius: 6px;
+      padding: 7px 14px;
+      font-size: 13px;
+      cursor: pointer;
+      color: #fff;
+      background: #2563eb;
+    }
+    .btn-green { background: #16a34a; }
+    .btn-red { background: #dc2626; }
+    .btn-gray { background: #64748b; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    input, select, textarea {
+      padding: 7px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .filter-summary {
+      font-size: 13px;
+      color: #334155;
+      background: #f8fafc;
+      padding: 8px 12px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+    }
+    .rule-card {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #fafafa;
+    }
+    .rule-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .rule-meta { font-size: 12px; color: #475569; line-height: 1.7; }
+    /* 弹窗与登录遮罩 */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 16px;
+    }
+    .overlay.show { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 10px;
+      padding: 20px 22px;
+      width: 100%;
+      max-width: 560px;
+      max-height: 90vh;
+      overflow-y: auto;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+    .modal h3 { margin: 0 0 14px 0; font-size: 16px; }
+    .form-row { margin-bottom: 12px; }
+    .form-row label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+    .form-row input, .form-row textarea { width: 100%; }
+    .form-row textarea { min-height: 54px; resize: vertical; }
+    .form-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .toast {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      z-index: 1000;
+      display: none;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    }
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>跨店点单中转系统 — 老板总控后台</h1>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <span id="hdrInfo" style="font-size:12px;color:#cbd5e1;">未登录</span>
+      <button class="btn btn-gray btn-sm" id="btnLogout">退出登录</button>
+    </div>
+  </header>
+
+  <div class="nav-tabs">
+    <div class="nav-tab active" data-tab="overview">运行总览</div>
+    <div class="nav-tab" data-tab="rules">合作商户与菜品规则</div>
+    <div class="nav-tab" data-tab="orders">月度对账与抽成结算</div>
+  </div>
+
+  <div class="container">
+    <!-- Tab 1：运行总览 -->
+    <div class="tab-pane active" id="tab-overview">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">今日总单量</div>
+          <div class="kpi-value" id="kpiTotal">0</div>
+        </div>
+        <div class="kpi-card green">
+          <div class="kpi-label">今日已接单成交额（元）</div>
+          <div class="kpi-value" id="kpiRevenue">0.00</div>
+        </div>
+        <div class="kpi-card yellow">
+          <div class="kpi-label">今日待接单</div>
+          <div class="kpi-value" id="kpiPending">0</div>
+        </div>
+        <div class="kpi-card red">
+          <div class="kpi-label">今日已拒单</div>
+          <div class="kpi-value" id="kpiRejected">0</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>在线设备</h2>
+          <button class="btn btn-gray btn-sm" id="btnRefreshOverview">立即刷新</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>连接 ID</th>
+              <th>角色</th>
+              <th>门店 / 商户 ID</th>
+              <th>状态</th>
+              <th>来源 IP</th>
+              <th>最近心跳</th>
+            </tr>
+          </thead>
+          <tbody id="onlineTableBody">
+            <tr><td colspan="6" style="text-align:center;color:#64748b;">暂无在线设备</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab 2：合作商户与菜品规则 -->
+    <div class="tab-pane" id="tab-rules">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>合作商户与分拣规则</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" id="btnAddRule">+ 新增合作商户</button>
+            <button class="btn btn-green" id="btnSaveRules">保存并生效</button>
+          </div>
+        </div>
+        <div id="rulesList"></div>
+      </div>
+    </div>
+
+    <!-- Tab 3：月度对账与抽成结算 -->
+    <div class="tab-pane" id="tab-orders">
+      <div class="panel">
+        <div class="toolbar">
+          <label style="font-size:12px;color:#334155;font-weight:600;">结算月份：</label>
+          <input type="month" id="fltMonth" />
+          <button class="btn btn-sm" id="btnPresetThisMonth">本月</button>
+          <button class="btn btn-gray btn-sm" id="btnPresetLastMonth">上月</button>
+          <button class="btn btn-gray btn-sm" id="btnPresetToday">今日</button>
+          <button class="btn btn-gray btn-sm" id="btnPreset7d">近7日</button>
+          <button class="btn btn-gray btn-sm" id="btnPresetAll">全部</button>
+          <input type="date" id="fltFrom" />
+          <span style="color:#64748b;">至</span>
+          <input type="date" id="fltTo" />
+        </div>
+        <div class="toolbar">
+          <select id="fltMerchant"><option value="">全部商户</option></select>
+          <select id="fltStatus">
+            <option value="">全部状态</option>
+            <option value="Accepted">已接单</option>
+            <option value="Pending">待接单</option>
+            <option value="Rejected">已拒单</option>
+          </select>
+          <input type="text" id="fltQuery" placeholder="搜单号 / 机位 / 菜名" style="width:165px;" />
+          <button class="btn" id="btnQueryOrders">查询</button>
+          <button class="btn btn-green" id="btnExportCsv">导出 Excel 对账单</button>
+        </div>
+        <div class="toolbar" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;">
+          <span style="font-size:13px;font-weight:bold;color:#1e40af;">月结抽成设置：</span>
+          <select id="fltCommissionType" style="padding:6px 8px;">
+            <option value="">按各商户已存规则</option>
+            <option value="percent">按百分比 (%)</option>
+            <option value="per_order">按每单固定 (元/单)</option>
+          </select>
+          <input type="number" id="fltCommissionVal" min="0" max="9999" step="0.1" placeholder="输入数值" style="width:105px;" disabled />
+          <span id="fltCommissionUnit" style="font-size:13px;color:#1e3a8a;min-width:34px;"></span>
+          <button class="btn" style="background:#0284c7;font-weight:bold;" id="btnCalcSettlement">计算抽成后结算金额</button>
+          <button class="btn btn-gray btn-sm" id="btnSaveMerchantRate">保存该商户抽成设置</button>
+          <button class="btn btn-green btn-sm" id="btnCopyBill">复制月结对账单</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="settlementPanel">
+        <div class="kpi-card">
+          <div class="kpi-label">已接单成交总额（元）</div>
+          <div class="kpi-value" id="stlGross">0.00</div>
+        </div>
+        <div class="kpi-card yellow">
+          <div class="kpi-label">当前核算抽成标准</div>
+          <div class="kpi-value" id="stlRate" style="font-size:20px;">按商户规则</div>
+        </div>
+        <div class="kpi-card red">
+          <div class="kpi-label">网吧抽成（元）</div>
+          <div class="kpi-value" id="stlComm">0.00</div>
+        </div>
+        <div class="kpi-card green" style="background:#f0fdf4;">
+          <div class="kpi-label" style="color:#166534;font-weight:bold;">抽成后应结商户金额（元）</div>
+          <div class="kpi-value" id="stlNet" style="color:#15803d;">0.00</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>分商户月度抽成结算明细</h2>
+          <span id="stlPeriodTag" style="font-size:12px;color:#475569;"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>合作商户</th>
+              <th>商户 ID</th>
+              <th>已接单笔数</th>
+              <th>成交总额(元)</th>
+              <th>抽成标准</th>
+              <th>网吧抽成(元)</th>
+              <th>抽成后应结(元)</th>
+            </tr>
+          </thead>
+          <tbody id="stlMerchantBody">
+            <tr><td colspan="7" style="text-align:center;color:#64748b;">暂无已接单结算数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel">
+        <div class="filter-summary" id="orderSummary">暂无数据</div>
+        <table>
+          <thead>
+            <tr>
+              <th>下单时间</th>
+              <th>订单号</th>
+              <th>机位</th>
+              <th>合作商户</th>
+              <th>菜品明细（含口味）</th>
+              <th>预计出餐</th>
+              <th>金额(元)</th>
+              <th>状态</th>
+              <th>备注 / 拒单原因</th>
+            </tr>
+          </thead>
+          <tbody id="ordersTableBody">
+            <tr><td colspan="9" style="text-align:center;color:#64748b;">点击查询加载订单记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录弹窗 -->
+  <div class="overlay" id="loginOverlay">
+    <div class="modal" style="max-width:400px;">
+      <h3>老板总控后台登录</h3>
+      <div class="form-row">
+        <label>请输入老板管理密钥</label>
+        <input type="password" id="loginToken" placeholder="adm_..." />
+      </div>
+      <div id="loginErr" style="color:#dc2626;font-size:12px;margin-bottom:10px;display:none;"></div>
+      <button class="btn" style="width:100%;" id="btnLogin">登录进入总控后台</button>
+    </div>
+  </div>
+
+  <!-- 新增/编辑商户规则弹窗 -->
+  <div class="overlay" id="ruleModal">
+    <div class="modal">
+      <h3 id="ruleModalTitle">新增合作商户</h3>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>商户 store_id（英文/数字/下划线）*</label>
+          <input type="text" id="rmStoreId" placeholder="例如：mixue" />
+        </div>
+        <div class="form-row">
+          <label>合作商户店名 *</label>
+          <input type="text" id="rmName" placeholder="例如：蜜雪冰城" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>熊猫分类 ID（逗号分隔）</label>
+        <input type="text" id="rmCatIds" placeholder="例如：10001, 10002" />
+      </div>
+      <div class="form-row">
+        <label>匹配分类名（逗号或换行分隔）</label>
+        <textarea id="rmCats" placeholder="例如：示例餐饮, 单人套餐, 小吃"></textarea>
+      </div>
+      <div class="form-row">
+        <label>匹配菜品关键词（逗号或换行分隔）</label>
+        <textarea id="rmKeywords" placeholder="例如：小酥肉, 鸡块单人餐"></textarea>
+      </div>
+      <div class="form-row">
+        <label>排除关键词（命中则屏蔽，逗号或换行分隔）</label>
+        <textarea id="rmExcludes" placeholder="例如：免费, 纸巾, 泡面"></textarea>
+      </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>默认预计出餐（分钟）</label>
+          <input type="number" id="rmDefaultPrep" min="0" value="15" />
+        </div>
+        <div class="form-row">
+          <label>短时菜品出餐（分钟）</label>
+          <input type="number" id="rmShortPrep" min="0" value="10" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>短时菜品关键词（逗号分隔）</label>
+        <input type="text" id="rmShortKeys" placeholder="例如：小酥肉, 红薯条, 饮品" />
+      </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>月结抽成方式</label>
+          <select id="rmCommissionType" style="width:100%;">
+            <option value="percent">按百分比抽成 (%)</option>
+            <option value="per_order">按每单固定金额 (元/单)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label id="rmCommissionValLabel">抽成比例（%，0~100）</label>
+          <input type="number" id="rmCommissionVal" min="0" max="9999" step="0.1" value="0" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>商户专属密钥（留空自动生成）</label>
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="rmMerchantToken" placeholder="mch_..." style="flex:1;" />
+          <button type="button" class="btn btn-gray btn-sm" id="btnGenMerchToken">随机生成</button>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn btn-gray" id="btnRuleCancel">取消</button>
+        <button class="btn" id="btnRuleOk">暂存到列表</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      var LS_TOKEN = 'csr_admin_token_v1';
+      var authToken = localStorage.getItem(LS_TOKEN) || '';
+      var rulesState = [];
+      var editingIndex = -1;
+      var overviewTimer = null;
+      var lastOrderData = null;
+
+      // 统一按北京时间（UTC+8）计算和显示，彻底脱离电脑本地时区
+      var BJ_OFFSET_MS = 8 * 3600 * 1000;
+
+      function monthStr(offsetMonths) {
+        var d = new Date(Date.now() + BJ_OFFSET_MS);
+        d.setUTCDate(1);
+        if (offsetMonths) d.setUTCMonth(d.getUTCMonth() + offsetMonths);
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1);
+      }
+
+      function applyMonthBounds(mStr) {
+        var m = /^(\d{4})-(\d{2})$/.exec(String(mStr || '').trim());
+        if (!m) return;
+        var y = parseInt(m[1], 10), mo = parseInt(m[2], 10);
+        var lastDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        document.getElementById('fltFrom').value = y + '-' + p(mo) + '-01';
+        document.getElementById('fltTo').value = y + '-' + p(mo) + '-' + p(lastDay);
+      }
+
+      var toastEl = document.getElementById('toast');
+      function toast(msg) {
+        toastEl.textContent = msg;
+        toastEl.className = 'toast show';
+        setTimeout(function () { toastEl.className = 'toast'; }, 2600);
+      }
+
+      function esc(s) {
+        return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+      }
+
+      function fmtTime(sec) {
+        if (!sec) return '-';
+        var d = new Date(sec * 1000 + BJ_OFFSET_MS);
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds());
+      }
+
+      function todayStr(offsetDays) {
+        var d = new Date(Date.now() + BJ_OFFSET_MS + (offsetDays || 0) * 86400 * 1000);
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate());
+      }
+
+      function apiFetch(path, options) {
+        var opts = Object.assign({}, options || {});
+        opts.headers = Object.assign({ 'X-Auth-Token': authToken }, opts.headers || {});
+        return fetch(path, opts).then(function (res) {
+          return res.json().then(function (data) {
+            if (res.status === 401) {
+              showLogin('密钥无效或已失效，请重新输入');
+              throw new Error('Unauthorized');
+            }
+            if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+            return data;
+          });
+        });
+      }
+
+      function showLogin(errMsg) {
+        document.getElementById('loginOverlay').className = 'overlay show';
+        var errEl = document.getElementById('loginErr');
+        if (errMsg) {
+          errEl.textContent = errMsg;
+          errEl.style.display = 'block';
+        } else {
+          errEl.style.display = 'none';
+        }
+      }
+
+      function hideLogin() {
+        document.getElementById('loginOverlay').className = 'overlay';
+        document.getElementById('hdrInfo').textContent = '已登录';
+      }
+
+      function splitTokens(str) {
+        return String(str || '')
+          .split(/[\n,，、]+/)
+          .map(function (x) { return x.trim(); })
+          .filter(Boolean);
+      }
+
+      // Tab 切换
+      var tabEls = document.querySelectorAll('.nav-tab');
+      for (var i = 0; i < tabEls.length; i++) {
+        tabEls[i].onclick = function () {
+          var target = this.getAttribute('data-tab');
+          for (var j = 0; j < tabEls.length; j++) tabEls[j].classList.remove('active');
+          this.classList.add('active');
+          var panes = document.querySelectorAll('.tab-pane');
+          for (var k = 0; k < panes.length; k++) panes[k].classList.remove('active');
+          document.getElementById('tab-' + target).classList.add('active');
+          if (target === 'overview') loadOverview();
+          if (target === 'rules') loadRules();
+          if (target === 'orders') loadOrders();
+        };
+      }
+
+      // 运行总览
+      function loadOverview() {
+        if (!authToken) return;
+        apiFetch('/api/admin/overview').then(function (data) {
+          var s = data.summary || {};
+          document.getElementById('kpiTotal').textContent = s.total_count || 0;
+          document.getElementById('kpiRevenue').textContent = ((s.accepted_amount_fen || 0) / 100).toFixed(2);
+          document.getElementById('kpiPending').textContent = s.pending_count || 0;
+          document.getElementById('kpiRejected').textContent = s.rejected_count || 0;
+
+          var tbody = document.getElementById('onlineTableBody');
+          var list = data.online_clients || [];
+          if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无在线设备</td></tr>';
+            return;
+          }
+          tbody.innerHTML = list.map(function (c) {
+            var roleBadge = c.role === 'frontdesk'
+              ? '<span class="badge badge-front">网吧前台</span>'
+              : '<span class="badge badge-merchant">合作商户</span>';
+            return '<tr>' +
+              '<td>' + esc(c.id) + '</td>' +
+              '<td>' + roleBadge + '</td>' +
+              '<td><b>' + esc(c.store_id) + '</b></td>' +
+              '<td><span class="badge badge-online">在线</span></td>' +
+              '<td>' + esc(c.ip) + '</td>' +
+              '<td>' + esc(fmtTime(c.last_seen)) + '</td>' +
+              '</tr>';
+          }).join('');
+        }).catch(function () {});
+      }
+
+      // 商户规则
+      function syncMerchantFilterOptions() {
+        var sel = document.getElementById('fltMerchant');
+        var cur = sel.value;
+        var html = '<option value="">全部商户</option>';
+        for (var i = 0; i < rulesState.length; i++) {
+          var r = rulesState[i];
+          html += '<option value="' + esc(r.TargetStoreId) + '">' + esc(r.MerchantName) + ' (' + esc(r.TargetStoreId) + ')</option>';
+        }
+        sel.innerHTML = html;
+        sel.value = cur;
+      }
+
+      function renderRules() {
+        var box = document.getElementById('rulesList');
+        if (rulesState.length === 0) {
+          box.innerHTML = '<div style="text-align:center;color:#64748b;padding:24px;">暂未配置合作商户，点击右上角「+ 新增合作商户」添加</div>';
+          syncMerchantFilterOptions();
+          return;
+        }
+        var html = '';
+        for (var i = 0; i < rulesState.length; i++) {
+          var r = rulesState[i];
+          var link = location.origin + '/merchant?store_id=' + encodeURIComponent(r.TargetStoreId);
+          html += '<div class="rule-card">';
+          html += '<div class="rule-card-head">';
+          html += '<div><b style="font-size:15px;">' + esc(r.MerchantName) + '</b> <span class="badge badge-merchant">' + esc(r.TargetStoreId) + '</span></div>';
+          html += '<div style="display:flex;gap:6px;flex-wrap:wrap;">';
+          html += '<button class="btn btn-gray btn-sm" onclick="window.__copyMerchantLink(\'' + esc(link) + '\')">复制接单链接</button>';
+          if (r.MerchantToken) {
+            html += '<button class="btn btn-green btn-sm" onclick="window.__copyMerchantToken(' + i + ')">复制商户密钥</button>';
+          }
+          html += '<button class="btn btn-sm" onclick="window.__editRule(' + i + ')">编辑</button>';
+          html += '<button class="btn btn-red btn-sm" onclick="window.__deleteRule(' + i + ')">删除</button>';
+          html += '</div></div>';
+          html += '<div class="rule-meta">';
+          html += '<b>永久分类 ID：</b>' + esc((r.MatchCategoryIds || []).join(', ') || '未设置') + '<br/>';
+          html += '<b>匹配分类名：</b>' + esc((r.MatchCategories || []).join('、') || '无') + '<br/>';
+          html += '<b>菜品关键词：</b>' + esc((r.MatchKeywords || []).join('、') || '无') + '<br/>';
+          html += '<b>排除关键词：</b>' + esc((r.ExcludeKeywords || []).join('、') || '无') + '<br/>';
+          html += '<b>出餐时长：</b>默认 ' + esc(r.DefaultPrepMinutes) + ' 分钟 / 短时 ' + esc(r.ShortPrepMinutes) + ' 分钟（' + esc((r.ShortPrepKeywords || []).join('、') || '无') + '）<br/>';
+          var commText = r.CommissionType === 'per_order'
+            ? ('按每单固定 ¥' + Number(r.CommissionPerOrderYuan || 0).toFixed(2) + '/单')
+            : ('按百分比 ' + (r.CommissionRate || 0) + '%');
+          html += '<b>月结抽成方式：</b><span style="color:#1d4ed8;font-weight:bold;">' + esc(commText) + '</span><br/>';
+          var tokMask = r.MerchantToken ? (esc(String(r.MerchantToken).slice(0, 8)) + '****') : '未单独配置';
+          html += '<b>专属接入密钥：</b><code>' + tokMask + '</code>';
+          html += '</div></div>';
+        }
+        box.innerHTML = html;
+        syncMerchantFilterOptions();
+      }
+
+      function loadRules() {
+        apiFetch('/api/admin/rules').then(function (data) {
+          rulesState = Array.isArray(data.merchant_routes) ? data.merchant_routes : [];
+          renderRules();
+        }).catch(function () {});
+      }
+
+      function syncRuleModalCommLabel() {
+        var isPer = document.getElementById('rmCommissionType').value === 'per_order';
+        document.getElementById('rmCommissionValLabel').textContent = isPer
+          ? '每单抽成金额（元/单）'
+          : '抽成比例（%，0~100）';
+        document.getElementById('rmCommissionVal').max = isPer ? '9999' : '100';
+      }
+      document.getElementById('rmCommissionType').onchange = syncRuleModalCommLabel;
+
+      function openRuleModal(idx) {
+        editingIndex = idx;
+        var r = idx >= 0 ? rulesState[idx] : {
+          TargetStoreId: '', MerchantName: '', MatchCategoryIds: [],
+          MatchCategories: [], MatchKeywords: [], ExcludeKeywords: [],
+          DefaultPrepMinutes: 15, ShortPrepMinutes: 10, ShortPrepKeywords: [],
+          CommissionType: 'percent', CommissionRate: 0, CommissionPerOrderYuan: 0
+        };
+        document.getElementById('ruleModalTitle').textContent = idx >= 0 ? '编辑合作商户规则' : '新增合作商户规则';
+        document.getElementById('rmStoreId').value = r.TargetStoreId || '';
+        document.getElementById('rmName').value = r.MerchantName || '';
+        document.getElementById('rmCatIds').value = (r.MatchCategoryIds || []).join(', ');
+        document.getElementById('rmCats').value = (r.MatchCategories || []).join(', ');
+        document.getElementById('rmKeywords').value = (r.MatchKeywords || []).join(', ');
+        document.getElementById('rmExcludes').value = (r.ExcludeKeywords || []).join(', ');
+        document.getElementById('rmDefaultPrep').value = r.DefaultPrepMinutes !== undefined ? r.DefaultPrepMinutes : 15;
+        document.getElementById('rmShortPrep').value = r.ShortPrepMinutes !== undefined ? r.ShortPrepMinutes : 10;
+        document.getElementById('rmShortKeys').value = (r.ShortPrepKeywords || []).join(', ');
+        var cType = r.CommissionType === 'per_order' ? 'per_order' : 'percent';
+        document.getElementById('rmCommissionType').value = cType;
+        document.getElementById('rmCommissionVal').value = cType === 'per_order'
+          ? (r.CommissionPerOrderYuan !== undefined ? r.CommissionPerOrderYuan : 0)
+          : (r.CommissionRate !== undefined ? r.CommissionRate : 0);
+        document.getElementById('rmMerchantToken').value = r.MerchantToken || '';
+        syncRuleModalCommLabel();
+        document.getElementById('ruleModal').className = 'overlay show';
+      }
+
+      document.getElementById('btnGenMerchToken').onclick = function () {
+        var bytes = new Uint8Array(12);
+        (window.crypto || window.msCrypto).getRandomValues(bytes);
+        var hex = '';
+        for (var i = 0; i < bytes.length; i++) {
+          var h = bytes[i].toString(16);
+          hex += h.length < 2 ? ('0' + h) : h;
+        }
+        document.getElementById('rmMerchantToken').value = 'mch_' + hex;
+      };
+
+      window.__copyMerchantToken = function (idx) {
+        var tok = (rulesState[idx] && rulesState[idx].MerchantToken) || '';
+        if (!tok) { toast('该商户尚未配置专属密钥'); return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(tok).then(function () { toast('已复制商户专属密钥'); });
+        } else {
+          prompt('请手动复制商户专属密钥：', tok);
+        }
+      };
+
+      window.__editRule = openRuleModal;
+      window.__deleteRule = function (idx) {
+        if (!confirm('确定移除商户「' + rulesState[idx].MerchantName + '」？需点击「保存并实时下发」后生效。')) return;
+        rulesState.splice(idx, 1);
+        renderRules();
+        toast('已移除，请点击「保存并实时下发至网吧前台」生效');
+      };
+      window.__copyMerchantLink = function (url) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(function () { toast('已复制接单链接：' + url); });
+        } else {
+          prompt('请手动复制接单链接：', url);
+        }
+      };
+
+      document.getElementById('btnAddRule').onclick = function () { openRuleModal(-1); };
+      document.getElementById('btnRuleCancel').onclick = function () { document.getElementById('ruleModal').className = 'overlay'; };
+      document.getElementById('btnRuleOk').onclick = function () {
+        var sid = document.getElementById('rmStoreId').value.trim();
+        var name = document.getElementById('rmName').value.trim();
+        if (!sid || !/^[a-zA-Z0-9_-]+$/.test(sid)) {
+          alert('store_id 必填，且仅支持英文字母、数字、下划线、中划线');
+          return;
+        }
+        if (!name) {
+          alert('请填写合作商户店名');
+          return;
+        }
+        var cType = document.getElementById('rmCommissionType').value === 'per_order' ? 'per_order' : 'percent';
+        var cVal = Math.max(0, parseFloat(document.getElementById('rmCommissionVal').value) || 0);
+        var prevRule = editingIndex >= 0 ? rulesState[editingIndex] : {};
+        var rule = {
+          TargetStoreId: sid,
+          MerchantName: name,
+          MatchCategoryIds: splitTokens(document.getElementById('rmCatIds').value).map(function (x) { return parseInt(x, 10); }).filter(function (n) { return n > 0; }),
+          MatchCategories: splitTokens(document.getElementById('rmCats').value),
+          MatchKeywords: splitTokens(document.getElementById('rmKeywords').value),
+          ExcludeKeywords: splitTokens(document.getElementById('rmExcludes').value),
+          DefaultPrepMinutes: Math.max(0, parseInt(document.getElementById('rmDefaultPrep').value, 10) || 0),
+          ShortPrepMinutes: Math.max(0, parseInt(document.getElementById('rmShortPrep').value, 10) || 0),
+          ShortPrepKeywords: splitTokens(document.getElementById('rmShortKeys').value),
+          CommissionType: cType,
+          CommissionRate: cType === 'percent' ? Math.min(100, Math.round(cVal * 100) / 100) : (prevRule.CommissionRate || 0),
+          CommissionPerOrderYuan: cType === 'per_order' ? Math.min(9999, Math.round(cVal * 100) / 100) : (prevRule.CommissionPerOrderYuan || 0),
+          MerchantToken: document.getElementById('rmMerchantToken').value.trim()
+        };
+        if (editingIndex >= 0) rulesState[editingIndex] = rule;
+        else rulesState.push(rule);
+        document.getElementById('ruleModal').className = 'overlay';
+        renderRules();
+        toast('已暂存，记得点击右上角「保存并实时下发至网吧前台」');
+      };
+
+      document.getElementById('btnSaveRules').onclick = function () {
+        apiFetch('/api/admin/rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ merchant_routes: rulesState })
+        }).then(function (data) {
+          rulesState = data.merchant_routes || rulesState;
+          renderRules();
+          alert('保存成功！共 ' + data.rules_count + ' 家商户规则，已实时下发给 ' + data.pushed_frontdesk_count + ' 台在线网吧前台。');
+        }).catch(function (err) {
+          alert('保存失败：' + err.message);
+        });
+      };
+
+      // 历史订单与月度抽成结算
+      function syncFilterCommUi() {
+        var t = document.getElementById('fltCommissionType').value;
+        var valEl = document.getElementById('fltCommissionVal');
+        var unitEl = document.getElementById('fltCommissionUnit');
+        if (!t) {
+          valEl.disabled = true;
+          valEl.value = '';
+          valEl.placeholder = '按商户规则';
+          unitEl.textContent = '';
+        } else if (t === 'per_order') {
+          valEl.disabled = false;
+          valEl.max = '9999';
+          valEl.placeholder = '如 2.5';
+          unitEl.textContent = '元/单';
+        } else {
+          valEl.disabled = false;
+          valEl.max = '100';
+          valEl.placeholder = '如 10';
+          unitEl.textContent = '%';
+        }
+      }
+      document.getElementById('fltCommissionType').onchange = syncFilterCommUi;
+
+      function buildOrderQueryParams() {
+        var p = new URLSearchParams();
+        var mon = document.getElementById('fltMonth').value;
+        var f = document.getElementById('fltFrom').value;
+        var t = document.getElementById('fltTo').value;
+        var m = document.getElementById('fltMerchant').value;
+        var st = document.getElementById('fltStatus').value;
+        var q = document.getElementById('fltQuery').value.trim();
+        var cType = document.getElementById('fltCommissionType').value;
+        var cVal = document.getElementById('fltCommissionVal').value.trim();
+        if (mon) p.set('month', mon);
+        if (f) p.set('from', f);
+        if (t) p.set('to', t);
+        if (m) p.set('merchant', m);
+        if (st) p.set('status', st);
+        if (q) p.set('q', q);
+        if (cType && cVal !== '') {
+          p.set('commission_type', cType);
+          if (cType === 'per_order') p.set('commission_per_order', cVal);
+          else p.set('commission_rate', cVal);
+        }
+        return p;
+      }
+
+      function loadOrders(highlight) {
+        var params = buildOrderQueryParams();
+        apiFetch('/api/admin/orders?' + params.toString()).then(function (data) {
+          lastOrderData = data;
+          var s = data.summary || {};
+          var stl = data.settlement || { by_merchant: [], totals: {} };
+          var tot = stl.totals || {};
+          var period = data.period || {};
+          var periodText = (period.from && period.to) ? (period.from + ' 至 ' + period.to) : (period.month || '全部期间');
+
+          document.getElementById('stlPeriodTag').textContent = '统计周期：' + periodText;
+          document.getElementById('stlGross').textContent = ((tot.gross_amount_fen || 0) / 100).toFixed(2);
+          var cType = document.getElementById('fltCommissionType').value;
+          var cVal = document.getElementById('fltCommissionVal').value.trim();
+          var rateLabel = '按商户规则';
+          if (cType && cVal !== '') {
+            rateLabel = cType === 'per_order' ? ('¥' + Number(cVal).toFixed(2) + '/单') : (cVal + '%');
+          } else if (stl.by_merchant && stl.by_merchant.length === 1) {
+            rateLabel = stl.by_merchant[0].commission_label || (stl.by_merchant[0].commission_rate + '%');
+          }
+          document.getElementById('stlRate').textContent = rateLabel;
+          document.getElementById('stlComm').textContent = ((tot.commission_amount_fen || 0) / 100).toFixed(2);
+          document.getElementById('stlNet').textContent = ((tot.net_settlement_fen || 0) / 100).toFixed(2);
+
+          var stlBody = document.getElementById('stlMerchantBody');
+          var ms = stl.by_merchant || [];
+          if (ms.length === 0) {
+            stlBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;">当前周期内暂无已接单结算数据</td></tr>';
+          } else {
+            stlBody.innerHTML = ms.map(function (m) {
+              return '<tr>' +
+                '<td><b>' + esc(m.merchant_name) + '</b></td>' +
+                '<td>' + esc(m.store_id) + '</td>' +
+                '<td>' + esc(m.accepted_count) + '</td>' +
+                '<td>' + (m.gross_amount_fen / 100).toFixed(2) + '</td>' +
+                '<td>' + esc(m.commission_label || (m.commission_rate + '%')) + '</td>' +
+                '<td style="color:#dc2626;">-' + (m.commission_amount_fen / 100).toFixed(2) + '</td>' +
+                '<td><b style="color:#15803d;">' + (m.net_settlement_fen / 100).toFixed(2) + '</b></td>' +
+                '</tr>';
+            }).join('');
+          }
+
+          if (highlight) {
+            var panel = document.getElementById('settlementPanel');
+            panel.style.outline = '2px solid #16a34a';
+            panel.style.borderRadius = '10px';
+            setTimeout(function () { panel.style.outline = 'none'; }, 1200);
+            toast('已完成核算：抽成后应结 ¥' + ((tot.net_settlement_fen || 0) / 100).toFixed(2));
+          }
+
+          document.getElementById('orderSummary').innerHTML =
+            '共筛选到 <b>' + (s.total_count || 0) + '</b> 笔 ｜ 已接单 <b>' + (s.accepted_count || 0) +
+            '</b> 笔（成交额 <b style="color:#16a34a;">¥' + ((s.accepted_amount_fen || 0) / 100).toFixed(2) +
+            '</b>） ｜ 待接单 <b>' + (s.pending_count || 0) + '</b> 笔 ｜ 已拒单 <b style="color:#dc2626;">' + (s.rejected_count || 0) + '</b> 笔';
+
+          var list = data.orders || [];
+          var tbody = document.getElementById('ordersTableBody');
+          if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单</td></tr>';
+            return;
+          }
+          var stLabel = { Accepted: '已接单', Rejected: '已拒单', Pending: '待接单', Timeout: '超时' };
+          tbody.innerHTML = list.map(function (o) {
+            var itemsText = (o.items || []).map(function (it) {
+              return esc(it.name) + '×' + esc(it.amount || 1);
+            }).join('、');
+            var remarkText = esc(o.remark || '');
+            if (o.reject_reason) {
+              remarkText += (remarkText ? ' | ' : '') + '<b style="color:#dc2626;">拒单:' + esc(o.reject_reason) + '</b>';
+            }
+            return '<tr>' +
+              '<td style="white-space:nowrap;">' + esc(fmtTime(o.created_at)) + '</td>' +
+              '<td>' + esc(o.order_sn) + '</td>' +
+              '<td><b>' + esc(o.computer_name || '吧台') + '</b></td>' +
+              '<td>' + esc(o.merchant_name || o.target_store_id) + '</td>' +
+              '<td>' + itemsText + '</td>' +
+              '<td>' + (o.estimated_prep_minutes ? (esc(o.estimated_prep_minutes) + '分钟') : '-') + '</td>' +
+              '<td><b>' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + '</b></td>' +
+              '<td><span class="badge badge-' + esc(o.status) + '">' + esc(stLabel[o.status] || o.status) + '</span></td>' +
+              '<td>' + (remarkText || '-') + '</td>' +
+              '</tr>';
+          }).join('');
+        }).catch(function () {});
+      }
+
+      document.getElementById('fltMonth').value = monthStr(0);
+      applyMonthBounds(monthStr(0));
+      document.getElementById('fltMonth').onchange = function () {
+        if (this.value) {
+          applyMonthBounds(this.value);
+          loadOrders(false);
+        }
+      };
+      // 手动修改起止日期时清空月份选择，防止导出文件名与实际日期范围不一致
+      document.getElementById('fltFrom').onchange = function () {
+        document.getElementById('fltMonth').value = '';
+      };
+      document.getElementById('fltTo').onchange = function () {
+        document.getElementById('fltMonth').value = '';
+      };
+      document.getElementById('fltMerchant').onchange = function () {
+        var sid = this.value;
+        var matched = rulesState.find(function (r) { return r.TargetStoreId === sid; });
+        if (matched) {
+          var cType = matched.CommissionType === 'per_order' ? 'per_order' : 'percent';
+          document.getElementById('fltCommissionType').value = cType;
+          syncFilterCommUi();
+          document.getElementById('fltCommissionVal').value = cType === 'per_order'
+            ? String(matched.CommissionPerOrderYuan || 0)
+            : String(matched.CommissionRate || 0);
+        } else {
+          document.getElementById('fltCommissionType').value = '';
+          syncFilterCommUi();
+        }
+        loadOrders(false);
+      };
+      document.getElementById('btnPresetThisMonth').onclick = function () {
+        var m = monthStr(0);
+        document.getElementById('fltMonth').value = m;
+        applyMonthBounds(m);
+        loadOrders(false);
+      };
+      document.getElementById('btnPresetLastMonth').onclick = function () {
+        var m = monthStr(-1);
+        document.getElementById('fltMonth').value = m;
+        applyMonthBounds(m);
+        loadOrders(false);
+      };
+      document.getElementById('btnPresetToday').onclick = function () {
+        document.getElementById('fltMonth').value = '';
+        document.getElementById('fltFrom').value = todayStr(0);
+        document.getElementById('fltTo').value = todayStr(0);
+        loadOrders(false);
+      };
+      document.getElementById('btnPreset7d').onclick = function () {
+        document.getElementById('fltMonth').value = '';
+        document.getElementById('fltFrom').value = todayStr(-6);
+        document.getElementById('fltTo').value = todayStr(0);
+        loadOrders(false);
+      };
+      document.getElementById('btnPresetAll').onclick = function () {
+        document.getElementById('fltMonth').value = '';
+        document.getElementById('fltFrom').value = '';
+        document.getElementById('fltTo').value = '';
+        loadOrders(false);
+      };
+      document.getElementById('btnQueryOrders').onclick = function () { loadOrders(false); };
+      document.getElementById('btnCalcSettlement').onclick = function () { loadOrders(true); };
+      document.getElementById('btnSaveMerchantRate').onclick = function () {
+        var sid = document.getElementById('fltMerchant').value;
+        if (!sid) {
+          alert('请先在上方下拉框选择一家具体合作商户，再保存其月结抽成设置');
+          return;
+        }
+        var cType = document.getElementById('fltCommissionType').value;
+        if (cType !== 'percent' && cType !== 'per_order') {
+          alert('请先选择抽成方式（按百分比 或 按每单固定金额）');
+          return;
+        }
+        var raw = document.getElementById('fltCommissionVal').value.trim();
+        var num = Number(raw);
+        var maxVal = cType === 'per_order' ? 9999 : 100;
+        if (raw === '' || !Number.isFinite(num) || num < 0 || num > maxVal) {
+          alert('请输入 0 ~ ' + maxVal + ' 之间的合法数值');
+          return;
+        }
+        var target = rulesState.find(function (r) { return r.TargetStoreId === sid; });
+        if (!target) {
+          alert('未找到该商户规则，请先刷新「合作商户与菜品规则」页签');
+          return;
+        }
+        var clean = Math.round(num * 100) / 100;
+        target.CommissionType = cType;
+        if (cType === 'per_order') target.CommissionPerOrderYuan = clean;
+        else target.CommissionRate = clean;
+
+        apiFetch('/api/admin/rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ merchant_routes: rulesState })
+        }).then(function (data) {
+          rulesState = data.merchant_routes || rulesState;
+          renderRules();
+          loadOrders(true);
+          var label = cType === 'per_order' ? ('按每单固定 ¥' + clean.toFixed(2) + '/单') : ('按百分比 ' + clean + '%');
+          toast('已保存「' + target.MerchantName + '」抽成方式：' + label);
+        }).catch(function (err) {
+          alert('保存抽成设置失败：' + err.message);
+        });
+      };
+      document.getElementById('btnCopyBill').onclick = function () {
+        if (!lastOrderData || !lastOrderData.settlement) {
+          toast('请先点击查询加载月度数据');
+          return;
+        }
+        var stl = lastOrderData.settlement;
+        var tot = stl.totals || {};
+        var p = lastOrderData.period || {};
+        var label = (p.from && p.to) ? (p.from + ' 至 ' + p.to) : (p.month || '全部期间');
+        var lines = [
+          '【跨店点单 · 月度对账结算单】',
+          '结算周期：' + label
+        ];
+        (stl.by_merchant || []).forEach(function (m) {
+          lines.push(m.merchant_name + '：已接单 ' + m.accepted_count + ' 笔 | 成交 ¥' + (m.gross_amount_fen / 100).toFixed(2) + ' | 抽成 ' + (m.commission_label || (m.commission_rate + '%')) + '（-¥' + (m.commission_amount_fen / 100).toFixed(2) + '）| 实结 ¥' + (m.net_settlement_fen / 100).toFixed(2));
+        });
+        lines.push('----------------');
+        lines.push('合计成交：¥' + ((tot.gross_amount_fen || 0) / 100).toFixed(2));
+        lines.push('合计抽成：¥' + ((tot.commission_amount_fen || 0) / 100).toFixed(2));
+        lines.push('抽成后应结总额：¥' + ((tot.net_settlement_fen || 0) / 100).toFixed(2));
+        var text = lines.join('\n');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { toast('已复制月结对账单到剪贴板'); });
+        } else {
+          prompt('请手动复制月结对账单：', text);
+        }
+      };
+      document.getElementById('btnExportCsv').onclick = function () {
+        if (!authToken) { showLogin('请先登录'); return; }
+        // 使用同步原生 POST 表单提交触发附件下载：绕开 http Blob 静默拦截与 FDM/IDM 二次抢票，URL 不暴露密钥
+        var form = document.createElement('form');
+        form.method = 'POST';
+        form.action = '/api/admin/orders.xlsx';
+        form.style.display = 'none';
+        var cType = document.getElementById('fltCommissionType').value;
+        var cVal = document.getElementById('fltCommissionVal').value.trim();
+        var fields = {
+          token: authToken,
+          month: document.getElementById('fltMonth').value || '',
+          from: document.getElementById('fltFrom').value || '',
+          to: document.getElementById('fltTo').value || '',
+          merchant: document.getElementById('fltMerchant').value || '',
+          status: document.getElementById('fltStatus').value || '',
+          q: document.getElementById('fltQuery').value.trim()
+        };
+        if (cType && cVal !== '') {
+          fields.commission_type = cType;
+          if (cType === 'per_order') fields.commission_per_order = cVal;
+          else fields.commission_rate = cVal;
+        }
+        for (var k in fields) {
+          if (!Object.prototype.hasOwnProperty.call(fields, k) || !fields[k]) continue;
+          var inp = document.createElement('input');
+          inp.type = 'hidden';
+          inp.name = k;
+          inp.value = fields[k];
+          form.appendChild(inp);
+        }
+        document.body.appendChild(form);
+        form.submit();
+        document.body.removeChild(form);
+      };
+
+      // 登录与退出
+      function bootAfterLogin() {
+        hideLogin();
+        loadOverview();
+        loadRules();
+        if (overviewTimer) clearInterval(overviewTimer);
+        overviewTimer = setInterval(function () {
+          if (document.getElementById('tab-overview').classList.contains('active')) {
+            loadOverview();
+          }
+        }, 5000);
+      }
+
+      document.getElementById('btnLogin').onclick = function () {
+        var t = document.getElementById('loginToken').value.trim();
+        if (!t) { showLogin('请输入老板管理密钥'); return; }
+        authToken = t;
+        apiFetch('/api/admin/overview').then(function () {
+          localStorage.setItem(LS_TOKEN, t);
+          bootAfterLogin();
+        }).catch(function () {});
+      };
+
+      document.getElementById('btnLogout').onclick = function () {
+        localStorage.removeItem(LS_TOKEN);
+        authToken = '';
+        if (overviewTimer) { clearInterval(overviewTimer); overviewTimer = null; }
+        showLogin('');
+      };
+
+      if (authToken) {
+        apiFetch('/api/admin/overview').then(function () {
+          bootAfterLogin();
+        }).catch(function () {});
+      } else {
+        showLogin('');
+      }
+    })();
+  </script>
+</body>
+</html>

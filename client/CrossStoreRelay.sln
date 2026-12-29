@@ -1,0 +1,16 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CrossStoreRelay.Client", "CrossStoreRelay.Client\CrossStoreRelay.Client.csproj", "{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x86 = Debug|x86
+		Release|x86 = Release|x86
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}.Debug|x86.ActiveCfg = Debug|x86
+		{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}.Debug|x86.Build.0 = Debug|x86
+		{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}.Release|x86.ActiveCfg = Release|x86
+		{7E29B6C1-4B8F-4A42-9A61-3C2A8E10F901}.Release|x86.Build.0 = Release|x86
+	EndGlobalSection
+EndGlobal

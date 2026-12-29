@@ -1,0 +1,79 @@
+{
+  "Role": "frontdesk",
+  "BrandName": "跨店点单",
+  "StoreId": "store_front_01",
+  "StoreName": "示例前台门店",
+  "PrimaryServerUrl": "ws://127.0.0.1:8080/ws",
+  "FallbackServerUrl": "ws://127.0.0.1:8080/ws",
+  "AuthToken": "change-me-frontdesk-token",
+  "HeartbeatIntervalSeconds": 15,
+  "ReconnectIntervalSeconds": 5,
+  "OrderTimeoutSeconds": 180,
+  "AudioDir": "audio",
+  "EnableAudio": false,
+  "MerchantRepeatAlertSeconds": 30,
+  "AutoAcceptEnabled": false,
+  "AutoAcceptDelaySeconds": 5,
+  "AutoAcceptUseSchedule": false,
+  "AutoAcceptStartTime": "10:00",
+  "AutoAcceptEndTime": "22:00",
+  "AudioFiles": {
+    "NewOrder": "new_order.wav",
+    "Accepted": "accepted.wav",
+    "Rejected": "rejected.wav",
+    "CallAlert": "call_alert.wav",
+    "MerchantAccepted": "merchant_accepted.wav",
+    "MerchantRejected": "merchant_rejected.wav"
+  },
+  "Printer": {
+    "EnablePrint": false,
+    "PrinterName": "",
+    "PaperWidthMm": 58,
+    "AutoPrintOnAccept": true,
+    "AutoPrintOnNewOrder": false,
+    "Copies": 1
+  },
+  "DataSources": {
+    "EnablePandaWebLog": true,
+    "PandaWebLogDir": "C:\\CashierLogs",
+    "PandaWebLogPattern": "web-{date}.log",
+    "EnablePandaTransferLog": false,
+    "PandaTransferLogDir": "C:\\CashierLogs",
+    "PandaTransferLogPattern": "lztransfer64-{date}-00.log",
+    "PandaTransferCaptureCalls": false,
+    "PandaTransferCaptureOrders": false,
+    "LogStartFromEnd": true,
+    "EnableTcpPrintListener": true,
+    "TcpPrintHost": "127.0.0.1",
+    "TcpPrintPort": 9100,
+    "EnableMockSource": false
+  },
+  "ForwardAllWhenNoRuleMatch": false,
+  "DefaultTargetStoreId": "merchant_demo",
+  "MerchantRoutes": [
+    {
+      "TargetStoreId": "merchant_demo",
+      "MerchantName": "示例商户",
+      "MatchCategoryIds": [10001],
+      "MatchCategories": ["示例餐饮", "单人套餐", "小吃"],
+      "DefaultPrepMinutes": 15,
+      "ShortPrepMinutes": 10,
+      "ShortPrepKeywords": ["薯条", "小吃", "饮品"],
+      "MatchKeywords": [
+        "招牌鸡排饭",
+        "香酥鸡块",
+        "黄金薯条",
+        "单人套餐",
+        "小吃"
+      ],
+      "ExcludeKeywords": [
+        "免费",
+        "续冰",
+        "纸巾",
+        "拖鞋",
+        "充电",
+        "泡面"
+      ]
+    }
+  ]
+}
