@@ -81,6 +81,9 @@ namespace CrossStoreRelay.Client.Models
     public class OrderRecord
     {
         public string OrderSn { get; set; }
+        public string ParentOrderSn { get; set; }
+        public int SplitIndex { get; set; }
+        public int SplitTotal { get; set; }
         public string SourceStoreId { get; set; }
         public string TargetStoreId { get; set; }
         public string MerchantName { get; set; }
@@ -105,6 +108,9 @@ namespace CrossStoreRelay.Client.Models
         public OrderRecord()
         {
             OrderSn = "";
+            ParentOrderSn = "";
+            SplitIndex = 0;
+            SplitTotal = 0;
             SourceStoreId = "";
             TargetStoreId = "";
             MerchantName = "";
@@ -133,6 +139,14 @@ namespace CrossStoreRelay.Client.Models
         public bool IsTerminal
         {
             get { return Status == OrderStatus.Accepted || Status == OrderStatus.Rejected || Status == OrderStatus.Cancelled; }
+        }
+
+        /// <summary>
+        /// 是否属于合单拆出的子订单（同一笔顾客付款命中多家合作商户）。
+        /// </summary>
+        public bool IsSplitOrder
+        {
+            get { return SplitTotal > 1; }
         }
 
         /// <summary>
@@ -230,6 +244,9 @@ namespace CrossStoreRelay.Client.Models
         {
             OrderRecord copy = new OrderRecord();
             copy.OrderSn = this.OrderSn;
+            copy.ParentOrderSn = this.ParentOrderSn;
+            copy.SplitIndex = this.SplitIndex;
+            copy.SplitTotal = this.SplitTotal;
             copy.SourceStoreId = this.SourceStoreId;
             copy.TargetStoreId = targetStoreId ?? "";
             copy.MerchantName = merchantName ?? "";
@@ -264,6 +281,9 @@ namespace CrossStoreRelay.Client.Models
         {
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["order_sn"] = OrderSn ?? "";
+            d["parent_order_sn"] = ParentOrderSn ?? "";
+            d["split_index"] = SplitIndex;
+            d["split_total"] = SplitTotal;
             d["source_store_id"] = SourceStoreId ?? "";
             d["target_store_id"] = TargetStoreId ?? "";
             d["merchant_name"] = MerchantName ?? "";
@@ -297,6 +317,9 @@ namespace CrossStoreRelay.Client.Models
         {
             OrderRecord o = new OrderRecord();
             o.OrderSn = JsonHelper.GetString(dict, "order_sn");
+            o.ParentOrderSn = JsonHelper.GetString(dict, "parent_order_sn");
+            o.SplitIndex = JsonHelper.GetInt(dict, "split_index", 0);
+            o.SplitTotal = JsonHelper.GetInt(dict, "split_total", 0);
             o.SourceStoreId = JsonHelper.GetString(dict, "source_store_id");
             o.TargetStoreId = JsonHelper.GetString(dict, "target_store_id");
             o.MerchantName = JsonHelper.GetString(dict, "merchant_name");

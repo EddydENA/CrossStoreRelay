@@ -27,6 +27,10 @@ namespace CrossStoreRelay.Client.Core
         private DateTime _lastPingSent = DateTime.MinValue;
         private DateTime _lastServerActivityUtc = DateTime.MinValue;
         private readonly object _activityLock = new object();
+        private readonly object _ackLock = new object();
+        private readonly ManualResetEvent _ackEvent = new ManualResetEvent(false);
+        private string _waitingAckMsgId = "";
+        private bool _waitingAckMatched = false;
 
         public event Action<bool, string> ConnectionStateChanged;
         public event Action<ProtocolMessage> MessageReceived;
@@ -129,31 +133,27 @@ namespace CrossStoreRelay.Client.Core
         }
 
         /// <summary>
-        /// 发送业务消息；若当前离线或发送失败则自动写入本地持久化离线队列。
+        /// 发送业务消息（可靠投递模式）：
+        /// 一律先落盘写入本地离线队列，再由后台补发线程发送并等待服务端 ACK 确认后才出队，
+        /// 结合服务端 msg_id 幂等去重，做到断网/半失败不丢单且不重复入账。
         /// </summary>
         public bool SendOrEnqueue(ProtocolMessage msg)
         {
             if (msg == null) return false;
+            if (string.IsNullOrEmpty(msg.msg_id))
+            {
+                msg.msg_id = Guid.NewGuid().ToString("N");
+            }
             string json = msg.ToJson();
+            _offlineQueue.Enqueue(json);
+            RaiseQueueCount();
 
             if (IsOnline)
             {
-                // 如果存在未补发的离线消息，先保证顺序，把当前消息入队并触发补发
-                if (_offlineQueue.Count > 0)
-                {
-                    _offlineQueue.Enqueue(json);
-                    RaiseQueueCount();
-                    TryFlushOfflineQueueAsync();
-                    return true;
-                }
-                if (_wsClient.SendText(json))
-                {
-                    return true;
-                }
+                TryFlushOfflineQueueAsync();
+                return true;
             }
 
-            _offlineQueue.Enqueue(json);
-            RaiseQueueCount();
             Logger.Warn("当前离线，消息已写入本地离线队列: type=" + msg.type + " 待发=" + _offlineQueue.Count);
             return false;
         }
@@ -254,36 +254,100 @@ namespace CrossStoreRelay.Client.Core
                 try
                 {
                     int sent = 0;
-                    while (IsOnline && _offlineQueue.Count > 0)
+                    while (_running && IsOnline && _offlineQueue.Count > 0)
                     {
                         string head = _offlineQueue.Peek();
                         if (string.IsNullOrEmpty(head))
                         {
                             _offlineQueue.Dequeue();
+                            RaiseQueueCount();
                             continue;
                         }
-                        if (_wsClient.SendText(head))
+
+                        ProtocolMessage parsed = null;
+                        try { parsed = ProtocolMessage.FromJson(head); } catch { }
+                        if (parsed == null || string.IsNullOrEmpty(parsed.type))
                         {
+                            Logger.Warn("离线队列检测到损坏行，已跳过丢弃");
                             _offlineQueue.Dequeue();
-                            sent++;
                             RaiseQueueCount();
-                            Thread.Sleep(25);
+                            continue;
                         }
-                        else
+
+                        string expectedMsgId = parsed.msg_id ?? "";
+                        bool needsAck = !string.IsNullOrEmpty(expectedMsgId) && (
+                            parsed.type == "order_new" ||
+                            parsed.type == "order_status_update" ||
+                            parsed.type == "order_cancel" ||
+                            parsed.type == "order_ready" ||
+                            parsed.type == "call_alert");
+
+                        if (needsAck)
                         {
+                            lock (_ackLock)
+                            {
+                                _waitingAckMsgId = expectedMsgId;
+                                _waitingAckMatched = false;
+                                _ackEvent.Reset();
+                            }
+                        }
+
+                        if (!_wsClient.SendText(head))
+                        {
+                            ClearWaitingAck();
                             break;
                         }
+
+                        if (needsAck)
+                        {
+                            bool signaled = _ackEvent.WaitOne(5000);
+                            bool matched;
+                            lock (_ackLock)
+                            {
+                                matched = signaled && _waitingAckMatched;
+                                _waitingAckMsgId = "";
+                                _waitingAckMatched = false;
+                            }
+                            if (!matched)
+                            {
+                                Logger.Warn("等待服务端 ACK 超时或断开，保留队首待重发: type=" + parsed.type + " msg_id=" + expectedMsgId);
+                                break;
+                            }
+                        }
+
+                        _offlineQueue.Dequeue();
+                        sent++;
+                        RaiseQueueCount();
                     }
                     if (sent > 0)
                     {
-                        Logger.Info("重连补发完成: 共补发 " + sent + " 条离线消息，剩余=" + _offlineQueue.Count);
+                        Logger.Info("可靠发送/补发完成: 已获服务端 ACK " + sent + " 条，剩余=" + _offlineQueue.Count);
                     }
                 }
                 finally
                 {
+                    ClearWaitingAck();
                     _isFlushing = false;
                 }
             }
+        }
+
+        private void ClearWaitingAck()
+        {
+            lock (_ackLock)
+            {
+                _waitingAckMsgId = "";
+                _waitingAckMatched = false;
+            }
+        }
+
+        private static bool IsAckMessageType(string type)
+        {
+            return type == "order_ack" ||
+                   type == "order_status_ack" ||
+                   type == "order_cancel_ack" ||
+                   type == "order_ready_ack" ||
+                   type == "call_ack";
         }
 
         private void TouchServerActivity()
@@ -336,6 +400,22 @@ namespace CrossStoreRelay.Client.Core
                 {
                     return;
                 }
+                if (IsAckMessageType(msg.type))
+                {
+                    string refId = JsonHelper.GetString(msg.payload, "ref_msg_id");
+                    if (!string.IsNullOrEmpty(refId))
+                    {
+                        lock (_ackLock)
+                        {
+                            if (!string.IsNullOrEmpty(_waitingAckMsgId) &&
+                                string.Equals(_waitingAckMsgId, refId, StringComparison.Ordinal))
+                            {
+                                _waitingAckMatched = true;
+                                _ackEvent.Set();
+                            }
+                        }
+                    }
+                }
 
                 Action<ProtocolMessage> handler = MessageReceived;
                 if (handler != null) handler(msg);
@@ -349,6 +429,14 @@ namespace CrossStoreRelay.Client.Core
         private void OnWsDisconnected(string reason)
         {
             _isAuthenticated = false;
+            lock (_ackLock)
+            {
+                if (!string.IsNullOrEmpty(_waitingAckMsgId))
+                {
+                    _waitingAckMatched = false;
+                    _ackEvent.Set();
+                }
+            }
             Logger.Warn("WebSocket 已断开: " + reason);
             RaiseConnectionState(false, "离线: " + reason);
         }
@@ -393,6 +481,7 @@ namespace CrossStoreRelay.Client.Core
             catch { }
             _wsClient.Dispose();
             _audioPlayer.Dispose();
+            try { _ackEvent.Dispose(); } catch { }
         }
     }
 }

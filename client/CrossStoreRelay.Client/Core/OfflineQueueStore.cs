@@ -53,6 +53,7 @@ namespace CrossStoreRelay.Client.Core
                 {
                     sw.WriteLine(cleaned);
                     sw.Flush();
+                    fs.Flush(true);
                 }
             }
         }
@@ -123,7 +124,16 @@ namespace CrossStoreRelay.Client.Core
             {
                 EnsureParentDir();
                 string tempPath = _filePath + ".tmp";
-                File.WriteAllLines(tempPath, _items.ToArray(), Encoding.UTF8);
+                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (StreamWriter sw = new StreamWriter(fs, Encoding.UTF8))
+                {
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        sw.WriteLine(_items[i]);
+                    }
+                    sw.Flush();
+                    fs.Flush(true);
+                }
                 if (File.Exists(_filePath))
                 {
                     File.Delete(_filePath);

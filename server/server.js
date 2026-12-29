@@ -367,11 +367,23 @@ function loadRules() {
   return createDefaultRules();
 }
 
+/** 原子写入并强制 fsync 落盘，防止断电导致 rules.json 损坏 */
+function writeAtomicFsync(filePath, content) {
+  const tmpPath = filePath + '.tmp';
+  const buf = Buffer.from(content, 'utf8');
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeSync(fd, buf, 0, buf.length);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
 function saveRules(rules) {
   ensureDataDir();
-  const tmpPath = RULES_PATH + '.tmp';
-  fs.writeFileSync(tmpPath, JSON.stringify(rules, null, 2), 'utf8');
-  fs.renameSync(tmpPath, RULES_PATH);
+  writeAtomicFsync(RULES_PATH, JSON.stringify(rules, null, 2));
 }
 
 /** 全局状态 */
@@ -381,6 +393,73 @@ const orderCache = new Map(); // orderSn -> { data, sourceStoreId, targetStoreId
 let currentRules = loadRules();
 let isShuttingDown = false;
 const webhookLastSent = new Map(); // key -> timestamp ms（60 秒节流）
+const processedMsgAcks = new Map(); // "store:role:msg_id" -> ACK envelope（上限 5000 条幂等缓存）
+const MAX_MSG_ACK_CACHE = 5000;
+
+function getIdempotentAck(session, msg) {
+  const mid = msg && typeof msg.msg_id === 'string' ? msg.msg_id.trim() : '';
+  if (!mid) return null;
+  const key = `${session.storeId}:${session.role}:${mid}`;
+  return processedMsgAcks.get(key) || null;
+}
+
+function saveIdempotentAck(session, msg, ackObj) {
+  const mid = msg && typeof msg.msg_id === 'string' ? msg.msg_id.trim() : '';
+  if (!mid || !ackObj) return;
+  const key = `${session.storeId}:${session.role}:${mid}`;
+  if (processedMsgAcks.has(key)) processedMsgAcks.delete(key);
+  processedMsgAcks.set(key, ackObj);
+  while (processedMsgAcks.size > MAX_MSG_ACK_CACHE) {
+    const oldest = processedMsgAcks.keys().next().value;
+    processedMsgAcks.delete(oldest);
+  }
+}
+
+/** 强制校验并规范化菜品明细，由服务端统一重算总价（严防客户端伪造金额） */
+function sanitizeOrderItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { items: [], computedTotalFen: 0 };
+  }
+  const items = [];
+  let computedTotalFen = 0;
+  for (const it of rawItems) {
+    if (!it || typeof it !== 'object') continue;
+    const name = String(it.name || '').trim().slice(0, 120);
+    if (!name) continue;
+    const rawAmt = Math.floor(Number(it.amount));
+    const amt = Number.isFinite(rawAmt) ? Math.max(1, Math.min(999, rawAmt)) : 1;
+    let unitFen = 0;
+    if (it.unit_price_fen !== undefined && it.unit_price_fen !== null && it.unit_price_fen !== '') {
+      const n = Number(it.unit_price_fen);
+      unitFen = Number.isFinite(n) ? Math.max(0, Math.min(10000000, Math.round(n))) : 0;
+    } else if (it.unit_price_yuan !== undefined && it.unit_price_yuan !== null && it.unit_price_yuan !== '') {
+      const n = Number(it.unit_price_yuan);
+      unitFen = Number.isFinite(n) ? Math.max(0, Math.min(10000000, Math.round(n * 100))) : 0;
+    }
+    computedTotalFen += unitFen * amt;
+    items.push({
+      goods_id: String(it.goods_id || '').trim().slice(0, 64),
+      name: name,
+      category_id: Math.max(0, parseInt(it.category_id, 10) || 0),
+      category_name: String(it.category_name || '').trim().slice(0, 64),
+      amount: amt,
+      unit_price_fen: unitFen
+    });
+  }
+  return { items: items, computedTotalFen: computedTotalFen };
+}
+
+/** 构造订单时点的商户名称与抽成规则冻结快照 */
+function buildCommissionSnapshot(targetStoreId, fallbackMerchantName, snapshotAt) {
+  const rule = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+  return {
+    merchant_name_snapshot: (rule && rule.MerchantName) ? rule.MerchantName : (String(fallbackMerchantName || '').trim() || targetStoreId),
+    commission_type_snapshot: rule ? normalizeCommissionType(rule.CommissionType) : 'percent',
+    commission_rate_snapshot: rule ? (Number(rule.CommissionRate) || 0) : 0,
+    commission_per_order_yuan_snapshot: rule ? (Number(rule.CommissionPerOrderYuan) || 0) : 0,
+    commission_snapshot_at: snapshotAt
+  };
+}
 
 /** 可选 Webhook 掉线/未送达告警（兼容飞书、企业微信、钉钉机器人，零外部依赖） */
 function sendWebhookAlert(key, title, text) {
@@ -445,17 +524,29 @@ function upsertOrderCache(orderSn, entry) {
   }
 }
 
-/** 追加订单事件至 data/orders.jsonl 持久化流水 */
+/** 追加单行并强制 fsync 刷入物理磁盘，防断电丢流水 */
+function appendLineFsync(filePath, line) {
+  const buf = Buffer.from(line + '\n', 'utf8');
+  const fd = fs.openSync(filePath, 'a');
+  try {
+    fs.writeSync(fd, buf, 0, buf.length);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** 追加订单事件至 data/orders.jsonl 持久化流水（fsync 落盘确认） */
 function appendOrderJournal(entry) {
   try {
     ensureDataDir();
-    fs.appendFileSync(ORDERS_LOG_PATH, JSON.stringify(entry) + '\n', 'utf8');
+    appendLineFsync(ORDERS_LOG_PATH, JSON.stringify(entry));
   } catch (err) {
     log('WARN', `写入订单流水失败: ${err.message}`);
   }
 }
 
-/** 服务启动时回放历史 orders.jsonl 到内存缓存 */
+/** 服务启动时回放历史 orders.jsonl 到内存缓存（含终态防倒退保护） */
 function loadOrdersFromJournal() {
   ensureDataDir();
   if (!fs.existsSync(ORDERS_LOG_PATH)) return;
@@ -467,7 +558,19 @@ function loadOrdersFromJournal() {
       try {
         const rec = JSON.parse(line);
         if (rec && rec.data && rec.data.order_sn) {
-          upsertOrderCache(rec.data.order_sn, rec);
+          const sn = rec.data.order_sn;
+          const prev = orderCache.get(sn);
+          if (prev) {
+            const prevTerminal = prev.status === 'Accepted' || prev.status === 'Rejected' || prev.status === 'Cancelled';
+            const nextTerminal = rec.status === 'Accepted' || rec.status === 'Rejected' || rec.status === 'Cancelled';
+            if (prevTerminal && !nextTerminal) continue;
+            if ((prev.status === 'Rejected' || prev.status === 'Cancelled') && rec.status !== prev.status) continue;
+            if (prev.status === 'Accepted' && rec.status === 'Rejected') continue;
+            if (prev.status === 'Accepted' && rec.status === 'Accepted' && prev.data.ready_at && !rec.data.ready_at) {
+              rec.data.ready_at = prev.data.ready_at;
+            }
+          }
+          upsertOrderCache(sn, rec);
           loaded++;
         }
       } catch (e) {
@@ -795,21 +898,51 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
     };
   }
 
+  const { items: cleanItems, computedTotalFen } = sanitizeOrderItems(payload.items);
+  if (cleanItems.length === 0) {
+    log('WARN', `拒绝无有效菜品明细的订单: sn=${orderSn} store=${sourceStoreId}`);
+    return { ok: false, status: '', delivered_count: 0, order: null, message: '订单缺少有效菜品明细' };
+  }
+
+  const clientTotalFen = Number(payload.total_amount_fen);
+  if (Number.isFinite(clientTotalFen) && Math.round(clientTotalFen) !== computedTotalFen) {
+    log('WARN', `客户端总额与明细不符，已按明细重算: sn=${orderSn} client=${Math.round(clientTotalFen)} server=${computedTotalFen}`);
+  }
+
   const nowSec = unixNow();
-  // 重发已有 Pending 订单时必须保留原始 created_at，防止跨零点/跨月重发导致串月串账
-  const origCreatedAt = (existing && existing.data && existing.data.created_at)
-    ? existing.data.created_at
-    : (Number(payload.created_at) > 0 ? Math.floor(Number(payload.created_at)) : nowSec);
-  const safeTotalFen = Math.max(0, Math.round(Number(payload.total_amount_fen || 0)));
+  // 首次入库强制使用服务端北京时间（禁止客户端回填任意月份）；重发 Pending 单保留首次服务端时间与抽成快照
+  const isResend = Boolean(existing && existing.data);
+  const clientCreatedAt = Number(payload.created_at) > 0 ? Math.floor(Number(payload.created_at)) : 0;
+  if (!isResend && clientCreatedAt > 0 && Math.abs(clientCreatedAt - nowSec) > 60) {
+    log('WARN', `客户端下单时间偏差超过60秒，已强制使用服务端时间: sn=${orderSn} client=${clientCreatedAt} server=${nowSec}`);
+  }
+  const origCreatedAt = isResend && existing.data.created_at ? existing.data.created_at : nowSec;
+  const snapshot = isResend && existing.data.commission_snapshot_at
+    ? {
+        merchant_name_snapshot: existing.data.merchant_name_snapshot || existing.data.merchant_name || targetStoreId,
+        commission_type_snapshot: normalizeCommissionType(existing.data.commission_type_snapshot),
+        commission_rate_snapshot: Number(existing.data.commission_rate_snapshot) || 0,
+        commission_per_order_yuan_snapshot: Number(existing.data.commission_per_order_yuan_snapshot) || 0,
+        commission_snapshot_at: existing.data.commission_snapshot_at
+      }
+    : buildCommissionSnapshot(targetStoreId, payload.merchant_name, origCreatedAt);
+
   const normalizedPayload = Object.assign({}, payload, {
     order_sn: orderSn,
     source_store_id: sourceStoreId,
     target_store_id: targetStoreId,
-    total_amount_fen: Number.isFinite(safeTotalFen) ? safeTotalFen : 0,
+    merchant_name: snapshot.merchant_name_snapshot,
+    items: cleanItems,
+    total_amount_fen: computedTotalFen,
+    client_total_amount_fen: Number.isFinite(clientTotalFen) ? Math.round(clientTotalFen) : undefined,
+    client_created_at: (!isResend && clientCreatedAt > 0) ? clientCreatedAt : (isResend ? existing.data.client_created_at : undefined),
+    parent_order_sn: String(payload.parent_order_sn || (existing && existing.data.parent_order_sn) || '').trim(),
+    split_index: Math.max(0, parseInt(payload.split_index !== undefined ? payload.split_index : (existing && existing.data.split_index), 10) || 0),
+    split_total: Math.max(0, parseInt(payload.split_total !== undefined ? payload.split_total : (existing && existing.data.split_total), 10) || 0),
     status: 'Pending',
     created_at: origCreatedAt,
     updated_at: nowSec
-  });
+  }, snapshot);
 
   const entry = {
     data: normalizedPayload,
@@ -860,16 +993,24 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
 }
 
 function handleOrderNew(session, msg) {
+  const dupAck = getIdempotentAck(session, msg);
+  if (dupAck) {
+    sendJson(session, dupAck);
+    return;
+  }
+
   // 财务安全：仅允许网吧前台角色上报新订单，严禁商户或观察者伪造发单记账
   if (session.role !== 'frontdesk') {
     log('WARN', `非前台角色伪造新单被拦截: ${session.id} role=${session.role} store=${session.storeId}`);
-    sendJson(session, buildEnvelope('order_ack', {
+    const errAck = buildEnvelope('order_ack', {
       ref_msg_id: msg.msg_id || '',
       order_sn: (msg.payload && msg.payload.order_sn) || '',
       ok: false,
       delivered_count: 0,
       message: '无权发送新订单'
-    }));
+    });
+    saveIdempotentAck(session, msg, errAck);
+    sendJson(session, errAck);
     return;
   }
 
@@ -883,13 +1024,15 @@ function handleOrderNew(session, msg) {
   });
 
   if (!res.ok) {
-    sendJson(session, buildEnvelope('order_ack', {
+    const errAck = buildEnvelope('order_ack', {
       ref_msg_id: msg.msg_id || '',
       order_sn: payload.order_sn || '',
       ok: false,
       delivered_count: 0,
       message: res.message
-    }));
+    });
+    saveIdempotentAck(session, msg, errAck);
+    sendJson(session, errAck);
     return;
   }
 
@@ -912,40 +1055,68 @@ function handleOrderNew(session, msg) {
     }));
   }
 
-  sendJson(session, buildEnvelope('order_ack', {
+  const okAck = buildEnvelope('order_ack', {
     ref_msg_id: msg.msg_id || '',
     order_sn: res.order.order_sn,
     ok: true,
     delivered_count: res.delivered_count,
     status: res.status,
+    total_amount_fen: res.order.total_amount_fen,
+    created_at: res.order.created_at,
     message: res.message
   }, {
     store_id: 'server',
     source_store_id: sourceStoreId,
     target_store_id: targetStoreId
-  }));
+  });
+  saveIdempotentAck(session, msg, okAck);
+  sendJson(session, okAck);
 }
 
 function handleOrderStatusUpdate(session, msg) {
+  const dupAck = getIdempotentAck(session, msg);
+  if (dupAck) {
+    sendJson(session, dupAck);
+    return;
+  }
+
   const payload = msg.payload || {};
   const orderSn = payload.order_sn || '';
   const newStatus = payload.status || '';
   const rejectReason = payload.reject_reason || '';
 
+  const replyStatusAck = (ok, statusVal, message) => {
+    const ack = buildEnvelope('order_status_ack', {
+      ref_msg_id: msg.msg_id || '',
+      order_sn: orderSn,
+      status: statusVal || '',
+      ok: ok,
+      message: message || ''
+    }, {
+      store_id: 'server',
+      source_store_id: session.storeId
+    });
+    saveIdempotentAck(session, msg, ack);
+    sendJson(session, ack);
+  };
+
   if (!orderSn || (newStatus !== 'Accepted' && newStatus !== 'Rejected')) {
     log('WARN', `非法状态更新请求 (${session.id}): sn=${orderSn} status=${newStatus}`);
+    replyStatusAck(false, '', '非法状态更新请求');
     return;
   }
 
   // P1-5：仅允许 merchant 角色更新订单状态，且严禁凭空为不存在的 order_sn 造单
   if (session.role !== 'merchant') {
     log('WARN', `非商户角色越权改单被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
+    replyStatusAck(false, '', '无权修改订单状态');
     return;
   }
 
   const existing = orderCache.get(orderSn);
   if (!existing) {
     log('WARN', `拒绝更新不存在的订单状态: ${session.id} store=${session.storeId} sn=${orderSn}`);
+    replyStatusAck(false, '', '订单不存在');
     return;
   }
 
@@ -954,6 +1125,7 @@ function handleOrderStatusUpdate(session, msg) {
 
   if (existing.targetStoreId !== session.storeId) {
     log('WARN', `越权状态修改被拦截: ${session.id} store=${session.storeId} orderTarget=${existing.targetStoreId}`);
+    replyStatusAck(false, '', '无权修改其他商户订单');
     return;
   }
 
@@ -973,6 +1145,7 @@ function handleOrderStatusUpdate(session, msg) {
       source_store_id: sourceStoreId,
       target_store_id: targetStoreId
     }));
+    replyStatusAck(true, existing.status, '订单已处于终态，已同步最新状态');
     return;
   }
 
@@ -982,8 +1155,7 @@ function handleOrderStatusUpdate(session, msg) {
   existing.data.status = newStatus;
   existing.data.reject_reason = rejectReason;
   existing.data.updated_at = updatedAt;
-  const updatedEntry = existing;
-  appendOrderJournal(updatedEntry);
+  appendOrderJournal(existing);
 
   const notifyMsg = buildEnvelope('order_status_update', {
     order_sn: orderSn,
@@ -1014,9 +1186,16 @@ function handleOrderStatusUpdate(session, msg) {
   }
 
   log('INFO', `订单状态更新: sn=${orderSn} -> ${newStatus} 原因='${rejectReason}' 回传前台数=${deliveredFrontdesk}`);
+  replyStatusAck(true, newStatus, '状态已落盘并广播');
 }
 
 function handleCallAlert(session, msg) {
+  const dupAck = getIdempotentAck(session, msg);
+  if (dupAck) {
+    sendJson(session, dupAck);
+    return;
+  }
+
   const payload = msg.payload || {};
   const storeId = msg.source_store_id || msg.store_id || session.storeId;
 
@@ -1036,7 +1215,7 @@ function handleCallAlert(session, msg) {
     }
   }
 
-  sendJson(session, buildEnvelope('call_ack', {
+  const ack = buildEnvelope('call_ack', {
     ref_msg_id: msg.msg_id || '',
     call_id: payload.call_id || '',
     delivered_count: delivered,
@@ -1044,34 +1223,64 @@ function handleCallAlert(session, msg) {
   }, {
     store_id: 'server',
     source_store_id: storeId
-  }));
+  });
+  saveIdempotentAck(session, msg, ack);
+  sendJson(session, ack);
 }
 
 /** 处理合作商户手动触发的「已出餐（通知前台自提）」事件（不改变 Accepted 终态与财务结算） */
 function handleOrderReady(session, msg) {
+  const dupAck = getIdempotentAck(session, msg);
+  if (dupAck) {
+    sendJson(session, dupAck);
+    return;
+  }
+
   const payload = msg.payload || {};
   const orderSn = String(payload.order_sn || '').trim();
-  if (!orderSn) return;
+  const replyReadyAck = (ok, message) => {
+    const ack = buildEnvelope('order_ready_ack', {
+      ref_msg_id: msg.msg_id || '',
+      order_sn: orderSn,
+      ok: ok,
+      message: message || ''
+    }, {
+      store_id: 'server',
+      source_store_id: session.storeId
+    });
+    saveIdempotentAck(session, msg, ack);
+    sendJson(session, ack);
+  };
+
+  if (!orderSn) {
+    replyReadyAck(false, '缺少 order_sn');
+    return;
+  }
 
   if (session.role !== 'merchant') {
     log('WARN', `非商户角色越权触发已出餐被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
+    replyReadyAck(false, '无权标记已出餐');
     return;
   }
 
   const existing = orderCache.get(orderSn);
   if (!existing) {
     log('WARN', `拒绝标记不存在的订单已出餐: ${session.id} store=${session.storeId} sn=${orderSn}`);
+    replyReadyAck(false, '订单不存在');
     return;
   }
   if (existing.targetStoreId !== session.storeId) {
     log('WARN', `跨店越权标记已出餐被拦截: ${session.id} store=${session.storeId} orderTarget=${existing.targetStoreId}`);
+    replyReadyAck(false, '无权标记其他商户订单');
     return;
   }
   if (existing.status !== 'Accepted') {
     log('INFO', `订单尚未接单，忽略已出餐请求: sn=${orderSn} status=${existing.status}`);
+    replyReadyAck(false, '仅已接单订单可标记已出餐');
     return;
   }
   if (existing.data.ready_at && Number(existing.data.ready_at) > 0) {
+    replyReadyAck(true, '订单已标记过出餐');
     return;
   }
 
@@ -1109,6 +1318,7 @@ function handleOrderReady(session, msg) {
     }
   }
   log('INFO', `订单已出餐通知: sn=${orderSn} merchant=${targetStoreId} 回传前台数=${delivered}`);
+  replyReadyAck(true, '已出餐通知已落盘并广播');
 }
 
 /** 统一的前台强制取消/退单函数（支持取消 Pending 或 Accepted 订单，强推商户停止制作并剔除账目） */
@@ -1213,19 +1423,27 @@ function cancelOrderFromFrontdesk(sourceStoreId, orderSn, reason, extra) {
 
 /** 处理网吧前台发送的 order_cancel 指令 */
 function handleOrderCancel(session, msg) {
+  const dupAck = getIdempotentAck(session, msg);
+  if (dupAck) {
+    sendJson(session, dupAck);
+    return;
+  }
+
   const payload = msg.payload || {};
   const orderSn = String(payload.order_sn || '').trim();
   const reason = String(payload.cancel_reason || payload.reason || '').trim();
 
   if (session.role !== 'frontdesk') {
     log('WARN', `非前台角色越权取消订单被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
-    sendJson(session, buildEnvelope('order_cancel_ack', {
+    const errAck = buildEnvelope('order_cancel_ack', {
       ref_msg_id: msg.msg_id || '',
       order_sn: orderSn,
       ok: false,
       delivered_count: 0,
       message: '无权取消订单（仅前台可发起）'
-    }));
+    });
+    saveIdempotentAck(session, msg, errAck);
+    sendJson(session, errAck);
     return;
   }
 
@@ -1233,7 +1451,7 @@ function handleOrderCancel(session, msg) {
     msgId: msg.msg_id,
     operator: payload.operator || session.storeId
   });
-  sendJson(session, buildEnvelope('order_cancel_ack', {
+  const ack = buildEnvelope('order_cancel_ack', {
     ref_msg_id: msg.msg_id || '',
     order_sn: orderSn,
     ok: res.ok,
@@ -1243,7 +1461,9 @@ function handleOrderCancel(session, msg) {
   }, {
     store_id: 'server',
     source_store_id: session.storeId
-  }));
+  });
+  saveIdempotentAck(session, msg, ack);
+  sendJson(session, ack);
 }
 
 /** 校验老板总控后台管理接口 Token（严格仅认 adminToken） */
@@ -1386,7 +1606,7 @@ function queryOrders(searchParams) {
 
     if (q) {
       const itemsText = (o.items || []).map((it) => it.name || '').join(' ');
-      const haystack = [o.order_sn, o.computer_name, o.merchant_name, entry.targetStoreId, itemsText, o.remark, o.reject_reason, o.cancel_reason]
+      const haystack = [o.order_sn, o.parent_order_sn, o.computer_name, o.merchant_name_snapshot, o.merchant_name, entry.targetStoreId, itemsText, o.remark, o.reject_reason, o.cancel_reason]
         .join(' ')
         .toLowerCase();
       if (haystack.indexOf(q) < 0) continue;
@@ -1433,7 +1653,7 @@ function queryOrders(searchParams) {
 }
 
 /**
- * 计算按月/按商户的抽成后实结汇总（支持按百分比或按每单固定金额，全程以「分」整数运算）。
+ * 计算按月/按商户的抽成后实结汇总（支持订单时点抽成快照、删除商户不归零、全程「分」整数运算）。
  * @param {Array} orders 订单列表（仅统计 status === 'Accepted' 已接单订单）
  * @param {object|null} overrideSpecOrNull 仅老板端试算允许传入 { type, rate, perOrderYuan }；商户端必须传 null
  */
@@ -1445,28 +1665,51 @@ function buildSettlementSummary(orders, overrideSpecOrNull) {
     if (o.status !== 'Accepted') continue;
     const storeId = String(o.target_store_id || '').trim() || 'unknown';
     const matchedRule = currentRules.find((r) => r.TargetStoreId === storeId);
-    const merchantName = o.merchant_name || (matchedRule ? matchedRule.MerchantName : storeId);
+    const merchantName = o.merchant_name_snapshot || o.merchant_name || (matchedRule ? matchedRule.MerchantName : storeId);
+
+    // 优先使用订单创建时冻结的抽成快照，仅兼容旧版无快照订单时回退读取当前规则
+    const hasSnapshot = Boolean(o.commission_snapshot_at);
     const cType = hasOverride
       ? normalizeCommissionType(overrideSpecOrNull.type)
-      : (matchedRule ? normalizeCommissionType(matchedRule.CommissionType) : 'percent');
+      : (hasSnapshot
+          ? normalizeCommissionType(o.commission_type_snapshot)
+          : (matchedRule ? normalizeCommissionType(matchedRule.CommissionType) : 'percent'));
     const cRate = hasOverride
-      ? (overrideSpecOrNull.rate || 0)
-      : (matchedRule ? (matchedRule.CommissionRate || 0) : 0);
+      ? (Number(overrideSpecOrNull.rate) || 0)
+      : (hasSnapshot
+          ? (Number(o.commission_rate_snapshot) || 0)
+          : (matchedRule ? (Number(matchedRule.CommissionRate) || 0) : 0));
     const cPerYuan = hasOverride
-      ? (overrideSpecOrNull.perOrderYuan || 0)
-      : (matchedRule ? (matchedRule.CommissionPerOrderYuan || 0) : 0);
+      ? (Number(overrideSpecOrNull.perOrderYuan) || 0)
+      : (hasSnapshot
+          ? (Number(o.commission_per_order_yuan_snapshot) || 0)
+          : (matchedRule ? (Number(matchedRule.CommissionPerOrderYuan) || 0) : 0));
+
+    const orderGrossFen = Math.max(0, Math.round(Number(o.total_amount_fen || 0)));
+    let orderCommFen;
+    if (cType === 'per_order') {
+      const perOrderFen = Math.round(cPerYuan * 100);
+      orderCommFen = Math.min(orderGrossFen, perOrderFen);
+    } else {
+      orderCommFen = Math.round((orderGrossFen * cRate) / 100);
+    }
+    const orderLabel = formatCommissionLabel(cType, cRate, cPerYuan);
 
     const prev = map.get(storeId) || {
       store_id: storeId,
       merchant_name: merchantName,
       accepted_count: 0,
       gross_amount_fen: 0,
+      commission_amount_fen: 0,
       commission_type: cType,
       commission_rate: cRate,
-      commission_per_order_yuan: cPerYuan
+      commission_per_order_yuan: cPerYuan,
+      labelsSet: new Set()
     };
     prev.accepted_count++;
-    prev.gross_amount_fen += Math.round(Number(o.total_amount_fen || 0));
+    prev.gross_amount_fen += orderGrossFen;
+    prev.commission_amount_fen += orderCommFen;
+    prev.labelsSet.add(orderLabel);
     map.set(storeId, prev);
   }
 
@@ -1477,15 +1720,9 @@ function buildSettlementSummary(orders, overrideSpecOrNull) {
   let totalNet = 0;
 
   for (const item of map.values()) {
-    let commFen;
-    if (item.commission_type === 'per_order') {
-      const perOrderFen = Math.round(Number(item.commission_per_order_yuan || 0) * 100);
-      // 防止低价订单抽成倒挂为负数
-      commFen = Math.min(item.gross_amount_fen, item.accepted_count * perOrderFen);
-    } else {
-      commFen = Math.round((item.gross_amount_fen * item.commission_rate) / 100);
-    }
-    const netFen = item.gross_amount_fen - commFen;
+    const netFen = item.gross_amount_fen - item.commission_amount_fen;
+    const labels = Array.from(item.labelsSet);
+    const commLabel = labels.length === 1 ? labels[0] : `分时点阶梯(${labels.join(' / ')})`;
     byMerchant.push({
       store_id: item.store_id,
       merchant_name: item.merchant_name,
@@ -1494,13 +1731,13 @@ function buildSettlementSummary(orders, overrideSpecOrNull) {
       commission_type: item.commission_type,
       commission_rate: item.commission_rate,
       commission_per_order_yuan: item.commission_per_order_yuan,
-      commission_label: formatCommissionLabel(item.commission_type, item.commission_rate, item.commission_per_order_yuan),
-      commission_amount_fen: commFen,
+      commission_label: commLabel,
+      commission_amount_fen: item.commission_amount_fen,
       net_settlement_fen: netFen
     });
     totalAccepted += item.accepted_count;
     totalGross += item.gross_amount_fen;
-    totalComm += commFen;
+    totalComm += item.commission_amount_fen;
     totalNet += netFen;
   }
 

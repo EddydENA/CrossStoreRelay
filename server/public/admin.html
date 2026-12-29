@@ -952,6 +952,10 @@
               return esc(it.name) + '×' + esc(it.amount || 1);
             }).join('、');
             var remarkText = esc(o.remark || '');
+            if (o.split_total && Number(o.split_total) > 1) {
+              var splitBadge = '<span class="badge" style="background:#dbeafe;color:#1e40af;" title="原母单号：' + esc(o.parent_order_sn || '') + '">合单 ' + esc(o.split_index || 1) + '/' + esc(o.split_total) + '</span> ';
+              remarkText = splitBadge + remarkText;
+            }
             if (o.status === 'Cancelled') {
               remarkText += (remarkText ? ' | ' : '') + '<b style="color:#9f1239;">取消:' + esc(o.cancel_reason || '前台取消订单') + '</b>';
             } else if (o.reject_reason) {

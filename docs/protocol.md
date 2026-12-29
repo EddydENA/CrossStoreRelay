@@ -393,3 +393,12 @@ Created（采集到新单）
 - 合作商户所有连接断开（离线告警）
 - 新订单转发时目标商户在线数为 `0`（未送达告警）
 - 已接单订单被前台取消但商户离线未送达（紧急停单告警）
+
+---
+
+## 财务安全、抽成快照与可靠投递保证
+
+1. **抽成率与商户名订单时点快照**：新订单首次入库时自动冻结 `merchant_name_snapshot`、`commission_type_snapshot`、`commission_rate_snapshot`、`commission_per_order_yuan_snapshot` 与 `commission_snapshot_at`。后续修改规则抽成或删除商户，绝不追溯改写历史账单或使其归零；若同月内前后费率不同，汇总标签自动显示为 `分时点阶梯(...)`。
+2. **金额与下单时间服务端强校验**：服务端强制按菜品明细重算 `total_amount_fen`（拒绝空明细订单），新单首次入库一律以服务端北京时间覆盖 `created_at`（客户端原值仅作审计记录），防止伪造金额或跨月回填。
+3. **写操作 ACK + `msg_id` 幂等 + `fsync` 落盘**：所有写操作（`order_new`、`order_status_update`、`order_cancel`、`order_ready`、`call_alert`）均先经 `fsync` 刷盘后回发对应 `*_ack`（携带 `ref_msg_id`）；客户端离线队列必须收到匹配 ACK 才出队，服务端对同 `msg_id` 幂等去重并重发缓存 ACK。
+4. **合单母单关联**：一笔原始订单命中 ≥ 2 家合作商户时，子单携带 `parent_order_sn`、`split_index`、`split_total`；前台在其中一家拒单时自动弹出「仅退差价 + 同单其他商户状态」防呆提醒。

@@ -514,11 +514,15 @@ namespace CrossStoreRelay.Client.Modules
                         result.Add(sub);
                     }
                 }
-                // 仅当同一笔原始订单实际命中 >= 2 家合作商户时追加商户后缀，避免单号冲突且单商户保持原单号
+                // 仅当同一笔原始订单实际命中 >= 2 家合作商户时追加商户后缀并记录母单关联，单商户保持原单号
                 if (result.Count > 1)
                 {
-                    foreach (OrderRecord sub in result)
+                    for (int i = 0; i < result.Count; i++)
                     {
+                        OrderRecord sub = result[i];
+                        sub.ParentOrderSn = rawOrder.OrderSn;
+                        sub.SplitIndex = i + 1;
+                        sub.SplitTotal = result.Count;
                         sub.OrderSn = rawOrder.OrderSn + "_" + sub.TargetStoreId;
                     }
                 }
@@ -844,6 +848,27 @@ namespace CrossStoreRelay.Client.Modules
         }
 
         /// <summary>
+        /// 获取同一笔合付母单拆出的其他合作商户子订单（用于部分拒单防呆退款提示）。
+        /// </summary>
+        public List<OrderRecord> GetSiblingOrders(OrderRecord rec)
+        {
+            List<OrderRecord> siblings = new List<OrderRecord>();
+            if (rec == null || string.IsNullOrEmpty(rec.ParentOrderSn)) return siblings;
+            lock (_ordersLock)
+            {
+                foreach (OrderRecord o in _orders.Values)
+                {
+                    if (string.Equals(o.ParentOrderSn, rec.ParentOrderSn, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(o.OrderSn, rec.OrderSn, StringComparison.OrdinalIgnoreCase))
+                    {
+                        siblings.Add(o);
+                    }
+                }
+            }
+            return siblings;
+        }
+
+        /// <summary>
         /// 应用来自远端的状态更新（带防状态回退终态锁）。
         /// </summary>
         public bool ApplyRemoteStatus(string orderSn, OrderStatus newStatus, string rejectReason)
@@ -881,7 +906,25 @@ namespace CrossStoreRelay.Client.Modules
             else if (shouldAlertReject)
             {
                 _core.Audio.EnqueueRejected();
-                RaiseCriticalAlert("商家已拒单", rec);
+                string alertTitle = "商家已拒单";
+                if (rec.IsSplitOrder)
+                {
+                    List<OrderRecord> siblings = GetSiblingOrders(rec);
+                    List<string> sibParts = new List<string>();
+                    foreach (OrderRecord s in siblings)
+                    {
+                        string mLabel = string.IsNullOrEmpty(s.MerchantName) ? s.TargetStoreId : s.MerchantName;
+                        sibParts.Add(mLabel + " ¥" + s.TotalAmountYuan.ToString("0.00") + " [" + s.GetStatusText() + "]");
+                    }
+                    string selfLabel = string.IsNullOrEmpty(rec.MerchantName) ? rec.TargetStoreId : rec.MerchantName;
+                    alertTitle = "合单部分拒单！仅退差价 ¥" + rec.TotalAmountYuan.ToString("0.00") +
+                                 "（" + selfLabel + "）";
+                    if (sibParts.Count > 0)
+                    {
+                        alertTitle += " | 同单其他商户：" + string.Join("、", sibParts.ToArray()) + "，请勿误退整单！";
+                    }
+                }
+                RaiseCriticalAlert(alertTitle, rec);
             }
 
             RaiseOrderChanged(rec);

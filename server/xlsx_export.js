@@ -692,6 +692,9 @@ function buildOrderDetailSheet(opts, S, counts) {
         .map((it) => `${it.name || ''}×${it.amount || 1}`)
         .join('\n');
       const noteParts = [];
+      if (o.split_total && Number(o.split_total) > 1) {
+        noteParts.push(`[合单 ${o.split_index || 1}/${o.split_total}${o.parent_order_sn ? ' · 原单:' + o.parent_order_sn : ''}]`);
+      }
       if (o.remark) noteParts.push(String(o.remark));
       if (isCancelled) {
         noteParts.push(`取消：${o.cancel_reason || '前台取消订单'}`);

@@ -412,6 +412,11 @@ namespace CrossStoreRelay.Client.UI
             {
                 bool isArchived = _ordering.IsArchived(o.OrderSn);
                 string remark = o.Remark ?? "";
+                if (o.IsSplitOrder)
+                {
+                    string tag = "[合单" + o.SplitIndex + "/" + o.SplitTotal + "]";
+                    remark = string.IsNullOrEmpty(remark) ? tag : (tag + " " + remark);
+                }
                 if (o.Status == OrderStatus.Cancelled)
                 {
                     string cText = string.IsNullOrEmpty(o.CancelReason) ? "前台取消订单" : o.CancelReason;
