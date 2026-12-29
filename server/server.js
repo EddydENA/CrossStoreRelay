@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { URL } = require('url');
 const { buildOrdersXlsxBuffer } = require('./xlsx_export');
 const { createDailyReportManager } = require('./daily_report');
+const { createAiAssistant } = require('./ai_assistant');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DATA_DIR = path.join(__dirname, 'data');
@@ -28,6 +29,7 @@ const RULES_PATH = path.join(DATA_DIR, 'rules.json');
 const ORDERS_LOG_PATH = path.join(DATA_DIR, 'orders.jsonl');
 const REPORT_CONFIG_PATH = path.join(DATA_DIR, 'report_config.json');
 const DAILY_REPORT_STATE_PATH = path.join(DATA_DIR, 'daily_report_state.json');
+const AI_CONFIG_PATH = path.join(DATA_DIR, 'ai_config.json');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_FRAME_BYTES = 10 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -325,6 +327,93 @@ function normalizeDailyPushType(val) {
   return (s === 'pushplus' || s === 'wxpusher' || s === 'webhook') ? s : '';
 }
 
+/** 规范化商户暂停接单模式（'' | 'timed' | 'manual'） */
+function normalizePauseMode(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return (s === 'timed' || s === 'manual') ? s : '';
+}
+
+/** 计算指定合作商户当前的暂停/拒绝接单状态 */
+function getMerchantPauseState(rule, nowSec) {
+  const now = typeof nowSec === 'number' ? nowSec : unixNow();
+  if (!rule) {
+    return { paused: false, mode: '', until: 0, remaining_sec: 0, reason: '', label: '正常接单' };
+  }
+  const mode = normalizePauseMode(rule.PauseAcceptMode);
+  const until = Math.max(0, parseInt(rule.PauseAcceptUntil, 10) || 0);
+  const reason = String(rule.PauseAcceptReason || '').trim().slice(0, 60);
+  if (mode === 'manual') {
+    return {
+      paused: true,
+      mode: 'manual',
+      until: 0,
+      remaining_sec: -1,
+      reason: reason || '商户已暂停接单',
+      label: '已停止接单（需手动恢复）'
+    };
+  }
+  if (mode === 'timed' && until > now) {
+    const bj = beijingDateFromMs(until * 1000);
+    const pad = (n) => (n < 10 ? '0' + n : '' + n);
+    const hm = `${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}`;
+    return {
+      paused: true,
+      mode: 'timed',
+      until: until,
+      remaining_sec: until - now,
+      reason: reason || '高峰期繁忙，暂不接单',
+      label: `暂停至 ${hm}（北京时间）`
+    };
+  }
+  return { paused: false, mode: '', until: 0, remaining_sec: 0, reason: '', label: '正常接单' };
+}
+
+/** 更新商户暂停/拒绝接单状态并原子落盘、广播给商户端与在线前台 */
+function updateMerchantPauseState(storeId, body) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule) {
+    return { ok: false, error: `未找到合作商户：${storeId}` };
+  }
+  const rawMode = String((body && body.mode) || '').trim().toLowerCase();
+  const reason = String((body && body.reason) || '').trim().slice(0, 60);
+  const now = unixNow();
+
+  if (!rawMode || rawMode === 'open' || rawMode === 'resume' || rawMode === 'none') {
+    rule.PauseAcceptMode = '';
+    rule.PauseAcceptUntil = 0;
+    rule.PauseAcceptReason = '';
+  } else if (rawMode === 'manual') {
+    rule.PauseAcceptMode = 'manual';
+    rule.PauseAcceptUntil = 0;
+    rule.PauseAcceptReason = reason || '商户手动暂停接单';
+  } else if (rawMode === 'timed') {
+    let mins = 0;
+    if (body.duration_minutes !== undefined && body.duration_minutes !== '') {
+      mins = Number(body.duration_minutes);
+    } else if (body.duration_value !== undefined && body.duration_value !== '') {
+      const val = Number(body.duration_value);
+      const unit = String(body.duration_unit || 'minute').trim().toLowerCase();
+      mins = (unit === 'hour' || unit === 'h') ? val * 60 : val;
+    }
+    if (!Number.isFinite(mins) || mins < 1) {
+      return { ok: false, error: '定时暂停时长必须大于或等于 1 分钟' };
+    }
+    const clampedMins = Math.min(1440, Math.round(mins));
+    rule.PauseAcceptMode = 'timed';
+    rule.PauseAcceptUntil = now + clampedMins * 60;
+    rule.PauseAcceptReason = reason || '高峰期繁忙，暂不接单';
+  } else {
+    return { ok: false, error: '无效的暂停模式（仅支持 open / timed / manual）' };
+  }
+
+  saveRules(currentRules);
+  pushMerchantProfiles();
+  pushRulesToFrontdesk(null);
+  const st = getMerchantPauseState(rule, now);
+  log('INFO', `商户接单状态变更: store=${storeId} paused=${st.paused} mode=${st.mode || 'open'} until=${st.until} reason=${st.reason || '-'}`);
+  return { ok: true, store_id: storeId, pause_state: st };
+}
+
 /** 规范化单条商户路由规则 */
 function normalizeRule(r) {
   const toStrArr = (v) => Array.isArray(v)
@@ -346,6 +435,7 @@ function normalizeRule(r) {
     MatchCategories: toStrArr(r.MatchCategories !== undefined ? r.MatchCategories : r.match_categories),
     MatchKeywords: toStrArr(r.MatchKeywords !== undefined ? r.MatchKeywords : r.match_keywords),
     ExcludeKeywords: toStrArr(r.ExcludeKeywords !== undefined ? r.ExcludeKeywords : r.exclude_keywords),
+    DisabledItems: Array.from(new Set(toStrArr(r.DisabledItems !== undefined ? r.DisabledItems : r.disabled_items))),
     DefaultPrepMinutes: Math.max(0, parseInt(r.DefaultPrepMinutes !== undefined ? r.DefaultPrepMinutes : (r.default_prep_minutes !== undefined ? r.default_prep_minutes : 15), 10) || 0),
     ShortPrepMinutes: Math.max(0, parseInt(r.ShortPrepMinutes !== undefined ? r.ShortPrepMinutes : (r.short_prep_minutes !== undefined ? r.short_prep_minutes : 10), 10) || 0),
     ShortPrepKeywords: toStrArr(r.ShortPrepKeywords !== undefined ? r.ShortPrepKeywords : r.short_prep_keywords),
@@ -355,7 +445,10 @@ function normalizeRule(r) {
     DeliveryMethod: normalizeDeliveryMethod(r.DeliveryMethod !== undefined ? r.DeliveryMethod : r.delivery_method),
     MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim(),
     DailyPushType: normalizeDailyPushType(r.DailyPushType !== undefined ? r.DailyPushType : r.daily_push_type),
-    DailyPushTarget: String(r.DailyPushTarget !== undefined ? r.DailyPushTarget : (r.daily_push_target || '')).trim()
+    DailyPushTarget: String(r.DailyPushTarget !== undefined ? r.DailyPushTarget : (r.daily_push_target || '')).trim(),
+    PauseAcceptMode: normalizePauseMode(r.PauseAcceptMode !== undefined ? r.PauseAcceptMode : r.pause_accept_mode),
+    PauseAcceptUntil: Math.max(0, parseInt(r.PauseAcceptUntil !== undefined ? r.PauseAcceptUntil : (r.pause_accept_until || 0), 10) || 0),
+    PauseAcceptReason: String(r.PauseAcceptReason !== undefined ? r.PauseAcceptReason : (r.pause_accept_reason || '')).trim().slice(0, 60)
   };
 }
 
@@ -716,7 +809,8 @@ function pushMerchantProfiles() {
     const msg = buildEnvelope('merchant_profile_sync', {
       merchant_name: rule.MerchantName || client.storeId,
       delivery_method: normalizeDeliveryMethod(rule.DeliveryMethod),
-      commission_label: formatCommissionLabel(rule.CommissionType, rule.CommissionRate, rule.CommissionPerOrderYuan)
+      commission_label: formatCommissionLabel(rule.CommissionType, rule.CommissionRate, rule.CommissionPerOrderYuan),
+      pause_state: getMerchantPauseState(rule)
     }, {
       store_id: 'server',
       target_store_id: client.storeId,
@@ -796,6 +890,7 @@ function tryAuthenticate(session, token, storeId, role) {
     const mRule = currentRules.find((r) => r.TargetStoreId === storeId);
     authOkPayload.merchant_name = mRule ? mRule.MerchantName : storeId;
     authOkPayload.delivery_method = normalizeDeliveryMethod(mRule ? mRule.DeliveryMethod : '');
+    authOkPayload.pause_state = getMerchantPauseState(mRule);
   }
   sendJson(session, buildEnvelope('auth_ok', authOkPayload));
   log('INFO', `客户端上线: ${session.id} store=${storeId} role=${role} ip=${session.ip} 在线=${clients.size}`);
@@ -803,9 +898,11 @@ function tryAuthenticate(session, token, storeId, role) {
   // 重连后下发最近订单状态快照
   sendStateSnapshot(session);
 
-  // 网吧前台上线时自动同步云端最新合作商户规则
+  // 网吧前台上线时自动同步云端最新合作商户规则；商户端补发最新档案与暂停状态
   if (role === 'frontdesk') {
     pushRulesToFrontdesk(session);
+  } else if (role === 'merchant') {
+    pushMerchantProfiles();
   }
   return true;
 }
@@ -880,10 +977,54 @@ function handleMessage(session, text) {
       handleCallAlert(session, msg);
       break;
 
+    case 'merchant_pause_update':
+      if (session.role !== 'merchant') {
+        log('WARN', `非商户角色尝试修改接单暂停状态被拒绝: ${session.id} role=${session.role}`);
+        break;
+      }
+      {
+        const pRes = updateMerchantPauseState(session.storeId, msg.payload || {});
+        sendJson(session, buildEnvelope('merchant_pause_ack', Object.assign({
+          ref_msg_id: msg.msg_id || ''
+        }, pRes), {
+          store_id: 'server',
+          target_store_id: session.storeId,
+          role: 'server'
+        }));
+      }
+      break;
+
     default:
       log('INFO', `收到未知消息类型 type=${msg.type} from=${session.id}`);
       break;
   }
+}
+
+/** 过滤目标商户已下架/沽清菜品，返回在售明细、重算金额与被拦截菜品名 */
+function filterDisabledItemsForMerchant(items, targetStoreId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+  const disabled = (rule && Array.isArray(rule.DisabledItems))
+    ? rule.DisabledItems.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (disabled.length === 0) {
+    const sumFen = items.reduce((acc, it) => acc + (Number(it.unit_price_fen || 0) * Math.max(1, parseInt(it.amount, 10) || 1)), 0);
+    return { keptItems: items, blockedNames: [], keptTotalFen: sumFen };
+  }
+  const keptItems = [];
+  const blockedNames = [];
+  let keptTotalFen = 0;
+  for (const it of items) {
+    const itemName = String(it.name || '').trim();
+    const low = itemName.toLowerCase();
+    const hit = disabled.some((d) => low.includes(d.toLowerCase()));
+    if (hit) {
+      blockedNames.push(itemName);
+    } else {
+      keptItems.push(it);
+      keptTotalFen += Number(it.unit_price_fen || 0) * Math.max(1, parseInt(it.amount, 10) || 1);
+    }
+  }
+  return { keptItems, blockedNames, keptTotalFen };
 }
 
 /**
@@ -910,11 +1051,24 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
     };
   }
 
-  const { items: cleanItems, computedTotalFen } = sanitizeOrderItems(payload.items);
-  if (cleanItems.length === 0) {
+  const { items: rawCleanItems, computedTotalFen: rawComputedFen } = sanitizeOrderItems(payload.items);
+  if (rawCleanItems.length === 0) {
     log('WARN', `拒绝无有效菜品明细的订单: sn=${orderSn} store=${sourceStoreId}`);
     return { ok: false, status: '', delivered_count: 0, order: null, message: '订单缺少有效菜品明细' };
   }
+
+  // 下架菜品服务端强制拦截（HTTP / WS 双入口统一生效）
+  const disRes = filterDisabledItemsForMerchant(rawCleanItems, targetStoreId);
+  if (disRes.keptItems.length === 0) {
+    const reason = '所点菜品已下架：' + disRes.blockedNames.join('、');
+    log('INFO', `已拦截全下架订单: sn=${orderSn} merchant=${targetStoreId} items=${disRes.blockedNames.join('、')}`);
+    return { ok: false, blocked: true, code: 'ITEMS_DISABLED', status: '', delivered_count: 0, order: null, message: reason };
+  }
+  const cleanItems = disRes.keptItems;
+  const computedTotalFen = disRes.blockedNames.length > 0 ? disRes.keptTotalFen : rawComputedFen;
+  const filteredRemark = disRes.blockedNames.length > 0
+    ? `${String(payload.remark || '').trim()} [已过滤下架菜品: ${disRes.blockedNames.join('、')}]`.trim()
+    : String(payload.remark || '').trim();
 
   const clientTotalFen = Number(payload.total_amount_fen);
   if (Number.isFinite(clientTotalFen) && Math.round(clientTotalFen) !== computedTotalFen) {
@@ -945,6 +1099,7 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
     target_store_id: targetStoreId,
     merchant_name: snapshot.merchant_name_snapshot,
     items: cleanItems,
+    remark: filteredRemark,
     total_amount_fen: computedTotalFen,
     client_total_amount_fen: Number.isFinite(clientTotalFen) ? Math.round(clientTotalFen) : undefined,
     client_created_at: (!isResend && clientCreatedAt > 0) ? clientCreatedAt : (isResend ? existing.data.client_created_at : undefined),
@@ -955,6 +1110,40 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
     created_at: origCreatedAt,
     updated_at: nowSec
   }, snapshot);
+
+  // 若目标商户当前处于暂停/拒绝接单状态：HTTP 直接拦截，WS 自动以 Rejected 终态落盘并通知来源前台（不推商户、不计账）
+  const targetRulePause = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+  const pauseState = getMerchantPauseState(targetRulePause, nowSec);
+  if (pauseState.paused) {
+    const autoRejReason = pauseState.mode === 'timed'
+      ? `商户暂停接单（${pauseState.label}）：${pauseState.reason}`
+      : `商户暂停接单：${pauseState.reason}`;
+    if (opts && opts.fromHttp) {
+      return { ok: false, blocked: true, code: 'MERCHANT_PAUSED', status: 'Rejected', delivered_count: 0, order: null, message: autoRejReason };
+    }
+    normalizedPayload.status = 'Rejected';
+    normalizedPayload.reject_reason = autoRejReason;
+    const rejEntry = {
+      data: normalizedPayload,
+      sourceStoreId: sourceStoreId,
+      targetStoreId: targetStoreId,
+      status: 'Rejected',
+      updatedAt: nowSec
+    };
+    upsertOrderCache(orderSn, rejEntry);
+    appendOrderJournal(rejEntry);
+    log('INFO', `商户暂停接单，已自动拒单: sn=${orderSn} merchant=${targetStoreId} reason=${autoRejReason}`);
+    return {
+      ok: true,
+      alreadyTerminal: true,
+      autoRejected: true,
+      existing: rejEntry,
+      status: 'Rejected',
+      delivered_count: 0,
+      order: normalizedPayload,
+      message: autoRejReason
+    };
+  }
 
   const entry = {
     data: normalizedPayload,
@@ -1040,7 +1229,10 @@ function handleOrderNew(session, msg) {
       ref_msg_id: msg.msg_id || '',
       order_sn: payload.order_sn || '',
       ok: false,
+      accepted: res.blocked ? false : undefined,
+      blocked: Boolean(res.blocked),
       delivered_count: 0,
+      reason: res.message,
       message: res.message
     });
     saveIdempotentAck(session, msg, errAck);
@@ -1537,13 +1729,14 @@ function readFormBody(req) {
   });
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes) {
+  const limit = maxBytes || MAX_BODY_BYTES;
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         reject(new Error('Body too large'));
         req.destroy();
         return;
@@ -2090,6 +2283,21 @@ async function handleMerchantApi(req, res, reqUrl) {
   isolatedParams.delete('commission_per_order');
   isolatedParams.delete('dl_ticket');
 
+  if (p === '/api/merchant/pause' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const result = updateMerchantPauseState(storeId, body);
+      if (!result.ok) {
+        sendJsonResponse(res, 400, result);
+        return;
+      }
+      sendJsonResponse(res, 200, result);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   if (p === '/api/merchant/orders' && req.method === 'GET') {
     const result = queryOrders(isolatedParams);
     // 严格传入 null，强制使用网吧总控台保存的抽成方式与标准，禁止商户端传参篡改
@@ -2104,6 +2312,7 @@ async function handleMerchantApi(req, res, reqUrl) {
       commission_per_order_yuan: configuredPerYuan,
       commission_label: configuredLabel,
       delivery_method: configuredDelivery,
+      pause_state: getMerchantPauseState(matchedRule),
       period: result.period,
       summary: result.summary,
       settlement: settlement,
@@ -2174,6 +2383,15 @@ const dailyReport = createDailyReportManager({
   log,
   brandName: config.brandName || '跨店点单',
   defaultPublicBaseUrl: ''
+});
+
+const aiAssistant = createAiAssistant({
+  configPath: AI_CONFIG_PATH,
+  writeAtomicFsync,
+  ensureDataDir,
+  getRules: () => currentRules,
+  normalizeRule,
+  log
 });
 
 /** 处理 /api/admin/* 管理接口 */
@@ -2520,6 +2738,45 @@ async function handleAdminApi(req, res, reqUrl) {
     return;
   }
 
+  if (p === '/api/admin/ai/config' && req.method === 'GET') {
+    sendJsonResponse(res, 200, Object.assign({ ok: true }, aiAssistant.getPublicConfigView()));
+    return;
+  }
+
+  if (p === '/api/admin/ai/config' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const updated = aiAssistant.updateConfig(body);
+      log('INFO', `老板后台更新 AI 模型配置: provider=${updated.provider} model=${updated.model} ready=${updated.ready}`);
+      sendJsonResponse(res, 200, Object.assign({ ok: true }, updated));
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/admin/ai/test' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const testRes = await aiAssistant.testConnection(body);
+      sendJsonResponse(res, 200, testRes);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/admin/ai/assist' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req, 8 * 1024 * 1024);
+      const assistRes = await aiAssistant.assistRuleConfig(body);
+      sendJsonResponse(res, 200, assistRes);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   sendJsonResponse(res, 404, { ok: false, error: '未知管理接口' });
 }
 
@@ -2685,6 +2942,8 @@ async function handleFrontdeskApi(req, res, reqUrl) {
       target_store_id: r.TargetStoreId,
       merchant_name: r.MerchantName,
       match_keywords: Array.isArray(r.MatchKeywords) ? r.MatchKeywords : [],
+      disabled_items: Array.isArray(r.DisabledItems) ? r.DisabledItems : [],
+      pause_state: getMerchantPauseState(r),
       default_prep_minutes: r.DefaultPrepMinutes || 15,
       short_prep_minutes: r.ShortPrepMinutes || 10,
       delivery_method: normalizeDeliveryMethod(r.DeliveryMethod)
@@ -2769,9 +3028,9 @@ async function handleFrontdeskApi(req, res, reqUrl) {
       remark: String(body.remark || '').trim()
     };
 
-    const result = submitOrderFromFrontdesk(sourceStoreId, payload, { targetStoreId: targetStoreId });
+    const result = submitOrderFromFrontdesk(sourceStoreId, payload, { targetStoreId: targetStoreId, fromHttp: true });
     if (!result.ok) {
-      sendJsonResponse(res, 400, { ok: false, error: result.message });
+      sendJsonResponse(res, 400, { ok: false, code: result.code || undefined, error: result.message });
       return;
     }
     sendJsonResponse(res, 200, {
@@ -2975,6 +3234,23 @@ const heartbeatTimer = setInterval(() => {
     const lockExpired = !info.lockedUntil || now >= info.lockedUntil;
     const winExpired = now - info.firstAt > AUTH_WINDOW_MS;
     if (lockExpired && winExpired) authFailures.delete(ipKey);
+  }
+  // 定时暂停接单到期自动恢复
+  const nowSec = unixNow();
+  let pauseExpiredAny = false;
+  for (const r of currentRules) {
+    if (r.PauseAcceptMode === 'timed' && r.PauseAcceptUntil > 0 && r.PauseAcceptUntil <= nowSec) {
+      r.PauseAcceptMode = '';
+      r.PauseAcceptUntil = 0;
+      r.PauseAcceptReason = '';
+      pauseExpiredAny = true;
+      log('INFO', `商户定时暂停接单已到期，自动恢复接单: store=${r.TargetStoreId}`);
+    }
+  }
+  if (pauseExpiredAny) {
+    saveRules(currentRules);
+    pushMerchantProfiles();
+    pushRulesToFrontdesk(null);
   }
 }, config.heartbeatCheckIntervalMs || 10000);
 heartbeatTimer.unref();

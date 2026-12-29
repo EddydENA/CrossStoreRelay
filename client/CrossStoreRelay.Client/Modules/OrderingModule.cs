@@ -37,6 +37,79 @@ namespace CrossStoreRelay.Client.Modules
         public event Action<string, OrderRecord> CriticalAlert;
         public event Action<int> CloudRulesSynced;
         public event Action<string> PrintFeedback;
+        public event Action MerchantPauseChanged;
+
+        private string _merchantPauseMode = "";
+        private long _merchantPauseUntil = 0;
+        private string _merchantPauseReason = "";
+
+        public bool IsMerchantPaused
+        {
+            get
+            {
+                lock (_configLock)
+                {
+                    if (_merchantPauseMode == "manual") return true;
+                    if (_merchantPauseMode == "timed" && _merchantPauseUntil > JsonHelper.UnixNow()) return true;
+                    return false;
+                }
+            }
+        }
+
+        public string MerchantPauseMode
+        {
+            get { lock (_configLock) { return _merchantPauseMode; } }
+        }
+
+        public long MerchantPauseUntil
+        {
+            get { lock (_configLock) { return _merchantPauseUntil; } }
+        }
+
+        public string MerchantPauseReason
+        {
+            get { lock (_configLock) { return _merchantPauseReason; } }
+        }
+
+        private void ApplyPauseStateFromDict(Dictionary<string, object> payload)
+        {
+            if (payload == null) return;
+            Dictionary<string, object> ps = JsonHelper.GetDict(payload, "pause_state");
+            if (ps == null || ps.Count == 0) return;
+            bool paused = JsonHelper.GetBool(ps, "paused", false);
+            string mode = paused ? JsonHelper.GetString(ps, "mode") : "";
+            long until = paused ? JsonHelper.GetLong(ps, "until", 0) : 0;
+            string reason = paused ? JsonHelper.GetString(ps, "reason") : "";
+            lock (_configLock)
+            {
+                _merchantPauseMode = mode ?? "";
+                _merchantPauseUntil = until;
+                _merchantPauseReason = reason ?? "";
+            }
+            if (paused)
+            {
+                lock (_ordersLock) { _autoAcceptDeadlines.Clear(); }
+            }
+            Action handler = MerchantPauseChanged;
+            if (handler != null) handler();
+        }
+
+        /// <summary>
+        /// 合作商户端发送定时暂停（按分钟/小时）或永久暂停/恢复接单指令至云端。
+        /// </summary>
+        public void UpdateMerchantPause(string mode, int durationValue, string durationUnit, string reason)
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["mode"] = mode ?? "open";
+            payload["reason"] = reason ?? "";
+            if (string.Equals(mode, "timed", StringComparison.OrdinalIgnoreCase))
+            {
+                payload["duration_value"] = durationValue > 0 ? durationValue : 30;
+                payload["duration_unit"] = string.Equals(durationUnit, "hour", StringComparison.OrdinalIgnoreCase) ? "hour" : "minute";
+            }
+            ProtocolMessage msg = ProtocolMessage.Create("merchant_pause_update", _config.StoreId, _config.Role, payload);
+            _core.SendOrEnqueue(msg);
+        }
 
         public void SetConfigFilePath(string path)
         {
@@ -547,6 +620,20 @@ namespace CrossStoreRelay.Client.Modules
             string name = item.Name ?? "";
             string cat = item.CategoryName ?? "";
 
+            // 0. 优先检查老板总控台手动下架/沽清列表（高于分类 ID 与关键词）
+            if (rule.DisabledItems != null && rule.DisabledItems.Count > 0)
+            {
+                foreach (string dis in rule.DisabledItems)
+                {
+                    if (!string.IsNullOrEmpty(dis) &&
+                        name.IndexOf(dis, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Logger.Info("已拦截下架菜品: " + name + " | 命中=" + dis + " | 商户=" + rule.TargetStoreId);
+                        return false;
+                    }
+                }
+            }
+
             // 1. 先检查排除关键词（最高优先级）
             if (rule.ExcludeKeywords != null)
             {
@@ -1007,7 +1094,7 @@ namespace CrossStoreRelay.Client.Modules
                     {
                         lock (_configLock)
                         {
-                            if (_config.AutoAcceptEnabled && AppConfig.IsWithinAutoAcceptSchedule(_config, JsonHelper.BeijingNow()))
+                            if (!IsMerchantPaused && _config.AutoAcceptEnabled && AppConfig.IsWithinAutoAcceptSchedule(_config, JsonHelper.BeijingNow()))
                             {
                                 shouldAutoAccept = true;
                                 autoDelaySec = _config.AutoAcceptDelaySeconds > 0 ? _config.AutoAcceptDelaySeconds : 0;
@@ -1176,6 +1263,10 @@ namespace CrossStoreRelay.Client.Modules
                     }
                 }
             }
+            else if (msg.type == "auth_ok" || msg.type == "merchant_profile_sync" || msg.type == "merchant_pause_ack")
+            {
+                ApplyPauseStateFromDict(msg.payload);
+            }
             else if (msg.type == "config_sync")
             {
                 // 仅网吧前台模式接受云端老板后台下发的商户路由规则
@@ -1245,7 +1336,7 @@ namespace CrossStoreRelay.Client.Modules
                 int repeatSec;
                 lock (_configLock)
                 {
-                    autoEnabled = _config.AutoAcceptEnabled;
+                    autoEnabled = !IsMerchantPaused && _config.AutoAcceptEnabled;
                     inSchedule = AppConfig.IsWithinAutoAcceptSchedule(_config, JsonHelper.BeijingNow());
                     repeatSec = _config.MerchantRepeatAlertSeconds;
                 }
@@ -1367,6 +1458,7 @@ namespace CrossStoreRelay.Client.Modules
                 r.MatchCategories = ReadStringList(d, "MatchCategories", "match_categories");
                 r.MatchKeywords = ReadStringList(d, "MatchKeywords", "match_keywords");
                 r.ExcludeKeywords = ReadStringList(d, "ExcludeKeywords", "exclude_keywords");
+                r.DisabledItems = ReadStringList(d, "DisabledItems", "disabled_items");
                 r.ShortPrepKeywords = ReadStringList(d, "ShortPrepKeywords", "short_prep_keywords");
                 r.DefaultPrepMinutes = d.ContainsKey("DefaultPrepMinutes")
                     ? JsonHelper.GetInt(d, "DefaultPrepMinutes", 15)

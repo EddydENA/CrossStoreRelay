@@ -233,6 +233,7 @@
   <header>
     <h1 id="pageTitle">合作商户接单与对账控制台</h1>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span id="pauseBadge" style="padding:4px 10px;border-radius:12px;font-size:12px;background:#166534;color:#dcfce7;font-weight:bold;">正常接单中</span>
       <span id="deliveryBadge" style="padding:4px 10px;border-radius:12px;font-size:12px;background:#7c2d12;color:#ffedd5;border:1px solid #fdba74;">约定配送：-</span>
       <span id="statusBadge" class="status-badge">未连接</span>
     </div>
@@ -273,6 +274,7 @@
       <span>~</span>
       <input id="autoEnd" type="time" value="22:00" style="padding:2px 4px;border:1px solid #fdba74;border-radius:4px;font-size:12px;" />
       <label style="border-left:1px solid #fdba74;padding-left:10px;"><input id="chkOrderReady" type="checkbox" /> 启用「已出餐」通知</label>
+      <button type="button" id="btnPauseToggle" class="btn btn-sm" style="background:#dc2626;color:#fff;font-weight:bold;">暂停/拒绝接单</button>
       <span id="audioHint" style="color:#b45309;">首次打开请点左侧开启声音</span>
     </div>
 
@@ -391,6 +393,48 @@
 
   <div id="printReceipt"></div>
 
+  <div id="pauseModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.65);z-index:1000;align-items:center;justify-content:center;padding:16px;">
+    <div style="background:#fff;border-radius:10px;padding:20px;width:100%;max-width:440px;box-shadow:0 10px 30px rgba(0,0,0,.25);">
+      <h3 style="margin:0 0 12px 0;font-size:16px;color:#991b1b;">暂停 / 拒绝接单设置</h3>
+      <div style="font-size:12px;color:#475569;background:#fef2f2;padding:8px 10px;border-radius:6px;margin-bottom:12px;">
+        暂停期间，新订单将由云端自动拒单并通知前台退款（不响铃打扰商户，也不计入结算成交额）。
+      </div>
+      <div style="margin-bottom:10px;">
+        <label style="font-size:13px;font-weight:bold;cursor:pointer;"><input type="radio" name="pauseMode" id="pauseModeTimed" checked /> 定时暂停（到期自动恢复接单）</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 6px 20px;">
+          <button type="button" class="btn btn-disconnect btn-sm" data-qmin="15">15分钟</button>
+          <button type="button" class="btn btn-disconnect btn-sm" data-qmin="30">30分钟</button>
+          <button type="button" class="btn btn-disconnect btn-sm" data-qmin="60">1小时</button>
+          <button type="button" class="btn btn-disconnect btn-sm" data-qmin="120">2小时</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-left:20px;">
+          <span style="font-size:12px;">自定义：</span>
+          <input type="number" id="pauseDurationVal" min="1" max="1440" value="30" style="width:76px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:4px;" />
+          <select id="pauseDurationUnit" style="padding:4px 6px;border:1px solid #cbd5e1;border-radius:4px;">
+            <option value="minute">分钟</option>
+            <option value="hour">小时</option>
+          </select>
+        </div>
+      </div>
+      <div style="margin-bottom:12px;">
+        <label style="font-size:13px;font-weight:bold;cursor:pointer;"><input type="radio" name="pauseMode" id="pauseModeManual" /> 完全拒绝接单（直到手动点「立即恢复接单」）</label>
+      </div>
+      <div style="margin-bottom:12px;">
+        <label style="display:block;font-size:12px;font-weight:bold;margin-bottom:4px;">暂停原因（展示给前台）：</label>
+        <select id="pauseReasonPreset" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;">
+          <option value="高峰期繁忙，暂不接单">高峰期繁忙，暂不接单</option>
+          <option value="后厨备餐积压">后厨备餐积压</option>
+          <option value="今日已打烊">今日已打烊</option>
+          <option value="__custom__">自定义原因...</option>
+        </select>
+        <input type="text" id="pauseReasonCustom" maxlength="50" placeholder="请输入自定义暂停原因" style="display:none;width:100%;margin-top:6px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-disconnect" id="btnPauseCancel">取消</button>
+        <button type="button" class="btn" style="background:#dc2626;" id="btnPauseConfirm">确认暂停接单</button>
+      </div>
+    </div>
+  </div>
   <script>
     (function () {
       var LS_KEY = 'hjh_relay_cfg_v1';
@@ -1133,6 +1177,7 @@
             if (msg.type === 'auth_ok') {
               setBadge('在线 (' + storeId + ')', true);
               if (msg.payload && msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
+              if (msg.payload && msg.payload.pause_state) applyPauseState(msg.payload.pause_state);
               loadReport();
             } else if (msg.type === 'merchant_profile_sync' && msg.payload) {
               if (msg.payload.merchant_name) {
@@ -1140,6 +1185,9 @@
                 document.title = msg.payload.merchant_name + ' — 合作商户接单与对账控制台';
               }
               if (msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
+              if (msg.payload.pause_state) applyPauseState(msg.payload.pause_state);
+            } else if (msg.type === 'merchant_pause_ack' && msg.payload && msg.payload.pause_state) {
+              applyPauseState(msg.payload.pause_state);
             } else if (msg.type === 'auth_error') {
               manualDisconnect = true;
               setBadge('鉴权失败', false);
@@ -1149,7 +1197,7 @@
               orders[p.order_sn] = p;
               renderOrders();
               playAudio(newOrderAudio, 980);
-              if (p.status === 'Pending' && chkAutoAccept.checked && isWithinAutoSchedule()) {
+              if (p.status === 'Pending' && !pauseState.paused && chkAutoAccept.checked && isWithinAutoSchedule()) {
                 var dSec = Math.max(0, Math.min(300, parseInt(numAutoDelay.value, 10) || 0));
                 if (dSec === 0) {
                   sendStatus(p.order_sn, 'Accepted', '');
@@ -1158,7 +1206,7 @@
                     autoAcceptTimers[orderSn] = setTimeout(function () {
                       delete autoAcceptTimers[orderSn];
                       var cur = orders[orderSn];
-                      if (cur && cur.status === 'Pending' && chkAutoAccept.checked && isWithinAutoSchedule()) {
+                      if (cur && cur.status === 'Pending' && !pauseState.paused && chkAutoAccept.checked && isWithinAutoSchedule()) {
                         sendStatus(orderSn, 'Accepted', '');
                       }
                     }, dSec * 1000);
@@ -1237,6 +1285,132 @@
         manualDisconnect = true;
         if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         if (ws) ws.close();
+      };
+
+      // 暂停/拒绝接单设置（定时按分钟/小时 或 完全拒绝直至手动恢复）
+      var pauseState = { paused: false, mode: '', until: 0, reason: '', label: '正常接单' };
+      var pauseBadgeEl = document.getElementById('pauseBadge');
+      var btnPauseToggle = document.getElementById('btnPauseToggle');
+      var pauseModal = document.getElementById('pauseModal');
+      var pauseReasonPreset = document.getElementById('pauseReasonPreset');
+      var pauseReasonCustom = document.getElementById('pauseReasonCustom');
+      var pauseModeTimed = document.getElementById('pauseModeTimed');
+      var pauseModeManual = document.getElementById('pauseModeManual');
+      var pauseDurationVal = document.getElementById('pauseDurationVal');
+      var pauseDurationUnit = document.getElementById('pauseDurationUnit');
+      var pauseTimerHandle = null;
+
+      function formatRemain(sec) {
+        var s = Math.max(0, sec);
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var ss = s % 60;
+        if (h > 0) return h + '时' + m + '分' + ss + '秒';
+        return m + '分' + ss + '秒';
+      }
+
+      function renderPauseUi() {
+        var nowSec = Math.floor(Date.now() / 1000);
+        if (pauseState.paused && pauseState.mode === 'timed' && pauseState.until > 0 && pauseState.until <= nowSec) {
+          pauseState = { paused: false, mode: '', until: 0, reason: '', label: '正常接单' };
+        }
+        if (pauseState.paused) {
+          pauseBadgeEl.style.background = '#991b1b';
+          pauseBadgeEl.style.color = '#fee2e2';
+          if (pauseState.mode === 'timed') {
+            var rem = Math.max(0, pauseState.until - nowSec);
+            pauseBadgeEl.textContent = '暂停接单：剩 ' + formatRemain(rem);
+          } else {
+            pauseBadgeEl.textContent = '已停止接单（需手动恢复）';
+          }
+          btnPauseToggle.textContent = '立即恢复接单';
+          btnPauseToggle.style.background = '#16a34a';
+        } else {
+          pauseBadgeEl.style.background = '#166534';
+          pauseBadgeEl.style.color = '#dcfce7';
+          pauseBadgeEl.textContent = '正常接单中';
+          btnPauseToggle.textContent = '暂停/拒绝接单';
+          btnPauseToggle.style.background = '#dc2626';
+        }
+      }
+
+      function applyPauseState(st) {
+        pauseState = Object.assign({ paused: false, mode: '', until: 0, reason: '', label: '正常接单' }, st || {});
+        if (pauseState.paused) clearAllAutoAcceptTimers();
+        renderPauseUi();
+      }
+
+      pauseTimerHandle = setInterval(renderPauseUi, 1000);
+
+      function submitPauseUpdate(payload) {
+        var storeId = storeIdInput.value.trim();
+        var token = tokenInput.value.trim();
+        if (!storeId || !token) { alert('请先填写商户编号与专属密钥'); return; }
+        fetch('/api/merchant/pause?store_id=' + encodeURIComponent(storeId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          return res.json().then(function (d) {
+            if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+            return d;
+          });
+        }).then(function (d) {
+          applyPauseState(d.pause_state);
+          pauseModal.style.display = 'none';
+        }).catch(function (err) {
+          alert('操作失败：' + err.message);
+        });
+      }
+
+      btnPauseToggle.onclick = function () {
+        if (pauseState.paused) {
+          submitPauseUpdate({ mode: 'open' });
+          return;
+        }
+        pauseModeTimed.checked = true;
+        pauseDurationVal.value = '30';
+        pauseDurationUnit.value = 'minute';
+        pauseReasonPreset.value = '高峰期繁忙，暂不接单';
+        pauseReasonCustom.value = '';
+        pauseReasonCustom.style.display = 'none';
+        pauseModal.style.display = 'flex';
+      };
+
+      pauseReasonPreset.onchange = function () {
+        pauseReasonCustom.style.display = this.value === '__custom__' ? 'block' : 'none';
+      };
+      var quickBtns = pauseModal.querySelectorAll('[data-qmin]');
+      for (var qi = 0; qi < quickBtns.length; qi++) {
+        quickBtns[qi].onclick = function () {
+          pauseModeTimed.checked = true;
+          var mins = parseInt(this.getAttribute('data-qmin'), 10);
+          if (mins >= 60 && mins % 60 === 0) {
+            pauseDurationVal.value = String(mins / 60);
+            pauseDurationUnit.value = 'hour';
+          } else {
+            pauseDurationVal.value = String(mins);
+            pauseDurationUnit.value = 'minute';
+          }
+        };
+      }
+      document.getElementById('btnPauseCancel').onclick = function () { pauseModal.style.display = 'none'; };
+      document.getElementById('btnPauseConfirm').onclick = function () {
+        var reason = pauseReasonPreset.value === '__custom__'
+          ? pauseReasonCustom.value.trim()
+          : pauseReasonPreset.value;
+        if (pauseModeManual.checked) {
+          submitPauseUpdate({ mode: 'manual', reason: reason || '商户手动暂停接单' });
+          return;
+        }
+        var dv = parseFloat(pauseDurationVal.value);
+        if (!Number.isFinite(dv) || dv < 1) { alert('请输入大于或等于 1 的定时时长'); return; }
+        submitPauseUpdate({
+          mode: 'timed',
+          duration_value: dv,
+          duration_unit: pauseDurationUnit.value,
+          reason: reason || '高峰期繁忙，暂不接单'
+        });
       };
 
       // 若本地已保存过 Token，打开页面即顺便拉取一次今日对账概览

@@ -416,3 +416,23 @@ Created（采集到新单）
 - `POST /api/admin/feishu/bind-boss`（仅限本机 loopback 调用）：绑定老板飞书 `open_id`（仅允许首次绑定或本人重绑，防他人抢绑）。
 
 合作商户规则新增字段 `DailyPushType`（`""` / `"pushplus"` / `"wxpusher"` / `"webhook"`）与 `DailyPushTarget`；服务端在向 `frontdesk` 下发 `config_sync` 时自动剔除 `DailyPushTarget`，防止泄露商户推送凭证。
+
+---
+
+## AI 菜单解析助手、菜品上下架与商户暂停接单
+
+### 1. AI 大模型配置与助手接口（仅 `adminToken` 可调用）
+- `GET /api/admin/ai/config`：获取厂商预设、当前模型与脱敏后的 API Key 掩码（绝不返回明文）。
+- `POST /api/admin/ai/config`：保存 `provider`、`base_url`、`model`、`vision_model` 与 `api_key`（留空保留原值，`clear_api_key: true` 清空），原子落盘至 `data/ai_config.json`（权限 `600`）。
+- `POST /api/admin/ai/test`：向 `/chat/completions` 发送极短探针并返回耗时或中文错误原因。
+- `POST /api/admin/ai/assist`（最大请求体 `8MB`）：接收 `{ mode, target_store_id, message, images, history }`（最多 3 张压缩 base64 菜单图片），返回结构化新建/增量更新草案、`diff` 与跨商户关键词冲突预警；增量更新严格保留原 `MatchCategoryIds`、`MerchantToken`、`DailyPushType`、`DailyPushTarget`。
+
+### 2. 菜品上下架 / 沽清（`DisabledItems`）
+- 规则新增 `DisabledItems` 数组，优先级高于分类 ID 与关键词规则。
+- 客户端（`OrderingModule.MatchesRule`）、网页手工点单台（`/desk`）与服务端（WS `order_new` 与 HTTP `POST /api/frontdesk/order`）三层同时拦截；全下架单拒推不入账（HTTP `400 ITEMS_DISABLED` / WS `order_ack.blocked: true`），部分下架单自动剔除并重算金额转发。
+
+### 3. 合作商户定时 / 永久暂停拒绝接单
+- 规则新增 `PauseAcceptMode`（`""` / `"timed"` / `"manual"`）、`PauseAcceptUntil`（Unix 秒）与 `PauseAcceptReason`。
+- HTTP 接口：`POST /api/merchant/pause?store_id=<id>`（允许该商户专属密钥或老板 `adminToken`，严禁跨店越权）。
+- WebSocket 消息：商户端发送 `merchant_pause_update`，服务端回发 `merchant_pause_ack` 并通过 `merchant_profile_sync`（含 `pause_state`）与 `config_sync` 广播给在线同店商户与前台。
+- 定时暂停到期后由服务端每 10 秒自动恢复并广播；暂停期间新单不推商户、不计成交额（HTTP 返回 `400 MERCHANT_PAUSED`；WS 自动落盘为 `Rejected` 终态并向来源前台回传 `order_status_update`）。

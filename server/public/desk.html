@@ -351,10 +351,28 @@
         wsBadge.className = 'badge ' + (online ? 'badge-online' : 'badge-offline');
       }
 
+      function isItemDisabled(merchantObj, itemName) {
+        if (!merchantObj || !Array.isArray(merchantObj.disabled_items) || !itemName) return false;
+        var low = String(itemName).toLowerCase();
+        return merchantObj.disabled_items.some(function (d) {
+          var s = String(d || '').trim().toLowerCase();
+          return s && low.indexOf(s) >= 0;
+        });
+      }
+
       function renderQuickChips() {
         var sid = selMerchant.value;
         var m = merchants.find(function (x) { return x.target_store_id === sid; });
         var kws = (m && Array.isArray(m.match_keywords)) ? m.match_keywords.slice(0, 12) : [];
+        var ps = m && m.pause_state;
+        if (ps && ps.paused) {
+          btnSubmit.disabled = true;
+          btnSubmit.textContent = '商户暂停接单中';
+          showAlert('该商户当前已暂停接单（' + (ps.label || '') + '）：' + (ps.reason || '暂不接单'), true);
+        } else {
+          btnSubmit.disabled = false;
+          btnSubmit.textContent = '确认发送给合作商户';
+        }
         if (m) {
           document.getElementById('lnkMerchant').href = '/merchant?store_id=' + encodeURIComponent(m.target_store_id);
         }
@@ -364,11 +382,15 @@
         }
         quickChipsWrap.style.display = 'block';
         quickChips.innerHTML = kws.map(function (k) {
-          return '<button type="button" class="chip" data-name="' + esc(k) + '">' + esc(k) + '</button>';
+          var dis = isItemDisabled(m, k);
+          return '<button type="button" class="chip" data-name="' + esc(k) + '"' +
+            (dis ? ' disabled style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;text-decoration:line-through;cursor:not-allowed;"' : '') +
+            '>' + esc(k) + (dis ? '（已下架）' : '') + '</button>';
         }).join('');
         var btns = quickChips.querySelectorAll('.chip');
         for (var i = 0; i < btns.length; i++) {
           btns[i].onclick = function () {
+            if (this.disabled) return;
             document.getElementById('inpItemName').value = this.getAttribute('data-name');
             document.getElementById('inpPrice').focus();
           };
@@ -411,6 +433,11 @@
         var priceYuan = Number(document.getElementById('inpPrice').value);
         if (!name) {
           showAlert('请输入菜品名称', true);
+          return;
+        }
+        var curM = merchants.find(function (x) { return x.target_store_id === selMerchant.value; });
+        if (isItemDisabled(curM, name)) {
+          showAlert('该菜品已在总控台下架/沽清，禁止加入购物车：' + name, true);
           return;
         }
         if (!Number.isFinite(priceYuan) || priceYuan < 0) {
@@ -661,6 +688,12 @@
         if (!token) { showAlert('请先在顶部填写前台密钥并连接', true); return; }
         if (!targetStoreId) { showAlert('请先选择合作商户', true); return; }
         if (cart.length === 0) { showAlert('请先添加至少一道菜品', true); return; }
+        var curMSub = merchants.find(function (x) { return x.target_store_id === targetStoreId; });
+        var badCart = cart.filter(function (it) { return isItemDisabled(curMSub, it.name); });
+        if (badCart.length > 0) {
+          showAlert('购物车包含已下架菜品，请先删除：' + badCart.map(function (x) { return x.name; }).join('、'), true);
+          return;
+        }
 
         btnSubmit.disabled = true;
         fetch('/api/frontdesk/order', {

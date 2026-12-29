@@ -109,6 +109,7 @@ namespace CrossStoreRelay.Client.Models
         public List<string> MatchCategories { get; set; }
         public List<string> MatchKeywords { get; set; }
         public List<string> ExcludeKeywords { get; set; }
+        public List<string> DisabledItems { get; set; }
         public int DefaultPrepMinutes { get; set; }
         public int ShortPrepMinutes { get; set; }
         public List<string> ShortPrepKeywords { get; set; }
@@ -121,6 +122,7 @@ namespace CrossStoreRelay.Client.Models
             MatchCategories = new List<string>();
             MatchKeywords = new List<string>();
             ExcludeKeywords = new List<string>();
+            DisabledItems = new List<string>();
             DefaultPrepMinutes = 15;
             ShortPrepMinutes = 10;
             ShortPrepKeywords = new List<string>();

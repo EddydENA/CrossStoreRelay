@@ -199,12 +199,64 @@
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
     }
     .toast.show { display: block; }
+    .ai-chat-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      padding: 12px;
+      height: 360px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .ai-msg {
+      max-width: 92%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .ai-msg-user { align-self: flex-end; background: #2563eb; color: #fff; }
+    .ai-msg-bot { align-self: flex-start; background: #fff; color: #0f172a; border: 1px solid #e2e8f0; }
+    .ai-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .ai-thumb { position: relative; display: inline-block; }
+    .ai-thumb img { width: 58px; height: 58px; object-fit: cover; border-radius: 6px; border: 1px solid #cbd5e1; }
+    .ai-thumb button {
+      position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%;
+      border: none; background: #dc2626; color: #fff; font-size: 11px; line-height: 18px; cursor: pointer; padding: 0;
+    }
+    .ai-draft-card {
+      margin-top: 8px;
+      background: #fff;
+      border: 1px solid #93c5fd;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      color: #1e293b;
+      white-space: normal;
+    }
+    .tag-chip { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 11px; margin: 2px 3px 2px 0; }
+    .tag-add { background: #dcfce7; color: #166534; }
+    .tag-del { background: #fee2e2; color: #991b1b; text-decoration: line-through; }
+    .tag-ex { background: #ffedd5; color: #9a3412; }
+    .tag-dis { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .tag-warn { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
+    .dish-toggle-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 7px 10px; border-bottom: 1px solid #e2e8f0; gap: 8px; font-size: 13px;
+    }
+    .dish-toggle-row:last-child { border-bottom: none; }
   </style>
 </head>
 <body>
   <header>
     <h1>跨店点单中转系统 — 老板总控后台</h1>
     <div style="display:flex;gap:8px;align-items:center;">
+      <button class="btn btn-sm" style="background:#7c3aed;" id="btnOpenAiConfig">AI 模型设置</button>
       <button class="btn btn-sm" style="background:#0284c7;" onclick="window.open('/desk','_blank')">前台点单台</button>
       <span id="hdrInfo" style="font-size:12px;color:#cbd5e1;">未登录</span>
       <button class="btn btn-gray btn-sm" id="btnLogout">退出登录</button>
@@ -269,6 +321,7 @@
         <div class="panel-head">
           <h2>合作商户与分拣规则</h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" style="background:#7c3aed;" id="btnOpenAiAssist">AI 智能录入 / 加菜</button>
             <button class="btn" id="btnAddRule">+ 新增合作商户</button>
             <button class="btn btn-green" id="btnSaveRules">保存并生效</button>
           </div>
@@ -588,6 +641,108 @@
 
   <div class="toast" id="toast"></div>
 
+  <!-- 弹窗 1：AI 大模型 API Key 设置 -->
+  <div class="overlay" id="aiConfigModal">
+    <div class="modal" style="max-width:560px;">
+      <h3>AI 大模型 API Key 设置</h3>
+      <div class="form-row">
+        <label>厂商快捷预设（切换自动填充推荐地址与模型）</label>
+        <select id="aiProviderSel" style="width:100%;"></select>
+        <div id="aiProviderNote" style="font-size:12px;color:#64748b;margin-top:4px;"></div>
+      </div>
+      <div class="form-row">
+        <label>API Base URL（兼容 OpenAI /v1/chat/completions 协议）</label>
+        <input type="text" id="aiBaseUrl" placeholder="https://api.deepseek.com/v1" />
+      </div>
+      <div class="form-row">
+        <label>API Key（当前状态：<span id="aiKeyState">未配置</span>，留空保存则保留原密钥）</label>
+        <div style="display:flex;gap:8px;">
+          <input type="password" id="aiApiKey" placeholder="sk-..." style="flex:1;" />
+          <button type="button" class="btn btn-red btn-sm" id="btnClearAiKey">清空 Key</button>
+        </div>
+      </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>主力文本模型 *</label>
+          <input type="text" id="aiTextModel" placeholder="deepseek-chat" />
+        </div>
+        <div class="form-row">
+          <label>可选：菜单识图视觉模型</label>
+          <input type="text" id="aiVisionModel" placeholder="例如 qwen-vl-max / glm-4v-flash" />
+        </div>
+      </div>
+      <div id="aiTestResult" style="font-size:12px;margin-bottom:10px;display:none;padding:8px 10px;border-radius:6px;"></div>
+      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:12px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-gray" id="btnAiTestConn">测试连接</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-gray" id="btnAiCfgClose">关闭</button>
+          <button type="button" class="btn btn-green" id="btnAiCfgSave">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：AI 菜单解析与规则配置助手 -->
+  <div class="overlay" id="aiAssistModal">
+    <div class="modal" style="max-width:820px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h3 style="margin:0;">AI 智能建店 / 增量加菜与下架助手</h3>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span id="aiAssistStatusBadge" class="badge badge-Rejected" style="cursor:pointer;" title="点击配置 AI API Key">未配置 Key</span>
+          <button type="button" class="btn btn-gray btn-sm" id="btnAiAssistClose">关闭</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <select id="aiAssistMode" style="width:170px;">
+          <option value="auto">模式：自动识别</option>
+          <option value="create">模式：新增合作商户</option>
+          <option value="update">模式：增量更新指定商户</option>
+        </select>
+        <select id="aiAssistTarget" style="flex:1;min-width:180px;">
+          <option value="">（新建或由 AI 自动判断目标商户）</option>
+        </select>
+        <button type="button" class="btn btn-gray btn-sm" id="btnAiClearChat">清空对话</button>
+      </div>
+      <div class="ai-chat-box" id="aiChatBox">
+        <div class="ai-msg ai-msg-bot">你好！你可以直接把菜单文字、微信发来的菜品清单、`.txt/.csv/.md` 菜单文件，或者菜单照片/截图丢给我（支持 Ctrl+V 直接粘贴图片）。我会帮你自动整理分拣关键词、排除易冲突泛词、检测跨商户重名冲突，或者一键增量加菜 / 下架沽清菜品。</div>
+      </div>
+      <div id="aiImgThumbs" class="ai-thumbs"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;">
+        <input type="file" id="aiTextFileInp" accept=".txt,.csv,.md,text/plain,text/csv" style="display:none;" />
+        <input type="file" id="aiImageFileInp" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
+        <button type="button" class="btn btn-gray btn-sm" id="btnAiImportText">导入菜单文本(.txt/.csv/.md)</button>
+        <button type="button" class="btn btn-gray btn-sm" id="btnAiImportImg">上传菜单图片(最多3张)</button>
+        <span style="font-size:12px;color:#64748b;align-self:center;">支持直接 Ctrl+V 粘贴菜单截图，Ctrl+Enter 发送</span>
+      </div>
+      <textarea id="aiUserInput" rows="3" style="width:100%;" placeholder="例如：帮我把「隔壁茶饮」的菜单整理成新商户：生椰拿铁18、杨枝甘露20、冰美式12…… 或：给某商户新增两道菜「麻辣鸭头、香辣鸡爪」，同时把「杨枝甘露」暂时下架"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+        <button type="button" class="btn" style="background:#7c3aed;" id="btnAiSend">发送解析</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：菜品上下架 / 沽清管理 -->
+  <div class="overlay" id="dishToggleModal">
+    <div class="modal" style="max-width:600px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <h3 id="dishToggleTitle" style="margin:0;">菜品上下架 / 沽清管理</h3>
+        <button type="button" class="btn btn-green btn-sm" id="btnDishRestoreAll">全部恢复上架</button>
+      </div>
+      <div style="font-size:12px;color:#475569;background:#f8fafc;padding:8px 10px;border-radius:6px;margin-bottom:10px;">
+        说明：标记为「已下架」的菜品将在前台客户端、网页点单台与云端中转三层同时拦截，绝不会推送给商户或计入账单（优先于分类 ID 与关键词规则）。
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <input type="text" id="dishManualInput" placeholder="手动输入要临时下架的菜名（适配按分类ID命中的新品）" style="flex:1;" />
+        <button type="button" class="btn btn-red btn-sm" id="btnDishManualAdd">添加下架</button>
+      </div>
+      <div id="dishToggleList" style="border:1px solid #e2e8f0;border-radius:8px;max-height:320px;overflow-y:auto;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" class="btn btn-gray" id="btnDishToggleCancel">取消</button>
+        <button type="button" class="btn btn-green" id="btnDishToggleSave">保存并立即下发</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       var LS_TOKEN = 'csr_admin_token_v1';
@@ -766,6 +921,8 @@
           if (r.DailyPushType && r.DailyPushTarget) {
             html += '<button class="btn btn-gray btn-sm" onclick="window.__testMerchantReport(\'' + esc(r.TargetStoreId) + '\')">测试日报</button>';
           }
+          var disCount = Array.isArray(r.DisabledItems) ? r.DisabledItems.length : 0;
+          html += '<button class="btn btn-sm" style="background:' + (disCount > 0 ? '#b91c1c' : '#0f766e') + ';" onclick="window.__openDishToggle(' + i + ')">菜品上下架' + (disCount > 0 ? ' (' + disCount + ')' : '') + '</button>';
           html += '<button class="btn btn-sm" onclick="window.__editRule(' + i + ')">编辑</button>';
           html += '<button class="btn btn-red btn-sm" onclick="window.__deleteRule(' + i + ')">删除</button>';
           html += '</div></div>';
@@ -774,6 +931,18 @@
           html += '<b>匹配分类名：</b>' + esc((r.MatchCategories || []).join('、') || '无') + '<br/>';
           html += '<b>菜品关键词：</b>' + esc((r.MatchKeywords || []).join('、') || '无') + '<br/>';
           html += '<b>排除关键词：</b>' + esc((r.ExcludeKeywords || []).join('、') || '无') + '<br/>';
+          if (Array.isArray(r.DisabledItems) && r.DisabledItems.length > 0) {
+            html += '<b>已下架菜品（' + r.DisabledItems.length + '）：</b><span style="color:#b91c1c;font-weight:bold;">' + esc(r.DisabledItems.join('、')) + '</span><br/>';
+          }
+          var pNowSec = Math.floor(Date.now() / 1000);
+          var pActive = (r.PauseAcceptMode === 'manual') || (r.PauseAcceptMode === 'timed' && Number(r.PauseAcceptUntil || 0) > pNowSec);
+          if (pActive) {
+            var pDesc = r.PauseAcceptMode === 'manual'
+              ? '已完全停止接单（需手动恢复）'
+              : ('定时暂停中（' + esc(fmtTime(Number(r.PauseAcceptUntil || 0))) + ' 自动恢复）');
+            html += '<b>当前接单状态：</b><span style="color:#b91c1c;font-weight:bold;">' + pDesc + (r.PauseAcceptReason ? ' — ' + esc(r.PauseAcceptReason) : '') + '</span> ' +
+              '<button type="button" class="btn btn-green btn-sm" style="margin-left:6px;" onclick="window.__resumeMerchantAccept(\'' + esc(r.TargetStoreId) + '\')">恢复接单</button><br/>';
+          }
           html += '<b>出餐时长：</b>默认 ' + esc(r.DefaultPrepMinutes) + ' 分钟 / 短时 ' + esc(r.ShortPrepMinutes) + ' 分钟（' + esc((r.ShortPrepKeywords || []).join('、') || '无') + '）<br/>';
           var commText = r.CommissionType === 'per_order'
             ? ('按每单固定 ¥' + Number(r.CommissionPerOrderYuan || 0).toFixed(2) + '/单')
@@ -924,6 +1093,10 @@
           MatchCategories: splitTokens(document.getElementById('rmCats').value),
           MatchKeywords: splitTokens(document.getElementById('rmKeywords').value),
           ExcludeKeywords: splitTokens(document.getElementById('rmExcludes').value),
+          DisabledItems: Array.isArray(prevRule.DisabledItems) ? prevRule.DisabledItems.slice() : [],
+          PauseAcceptMode: prevRule.PauseAcceptMode || '',
+          PauseAcceptUntil: Number(prevRule.PauseAcceptUntil || 0),
+          PauseAcceptReason: prevRule.PauseAcceptReason || '',
           DefaultPrepMinutes: Math.max(0, parseInt(document.getElementById('rmDefaultPrep').value, 10) || 0),
           ShortPrepMinutes: Math.max(0, parseInt(document.getElementById('rmShortPrep').value, 10) || 0),
           ShortPrepKeywords: splitTokens(document.getElementById('rmShortKeys').value),
@@ -1378,6 +1551,511 @@
           else alert('商户测试推送失败：' + (data.error || (data.results && data.results[0] && data.results[0].error) || '未知错误'));
         }).catch(function (err) {
           alert('商户测试失败：' + err.message);
+        });
+      };
+
+      // ========== AI 大模型配置 & 菜单解析助手 & 菜品上下架管理 ==========
+      var aiCfgState = { presets: [], ready: false, provider: 'deepseek' };
+      var aiHistory = [];
+      var aiPendingImages = [];
+      var aiProposals = [];
+      var dishToggleIdx = -1;
+      var dishToggleSet = {};
+
+      function renderAiStatusBadge() {
+        var badge = document.getElementById('aiAssistStatusBadge');
+        if (!badge) return;
+        if (aiCfgState.ready) {
+          badge.className = 'badge badge-online';
+          badge.textContent = '已就绪：' + (aiCfgState.model || aiCfgState.provider);
+        } else {
+          badge.className = 'badge badge-Rejected';
+          badge.textContent = '未配置 Key（点此设置）';
+        }
+      }
+
+      function populateAiProviderSelect() {
+        var sel = document.getElementById('aiProviderSel');
+        var list = Array.isArray(aiCfgState.presets) ? aiCfgState.presets : [];
+        sel.innerHTML = list.map(function (p) {
+          return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>';
+        }).join('');
+        sel.value = aiCfgState.provider || 'deepseek';
+        updateAiProviderNote();
+      }
+
+      function updateAiProviderNote() {
+        var pid = document.getElementById('aiProviderSel').value;
+        var p = (aiCfgState.presets || []).find(function (x) { return x.id === pid; });
+        document.getElementById('aiProviderNote').textContent = p ? (p.note || '') : '';
+      }
+
+      document.getElementById('aiProviderSel').onchange = function () {
+        var pid = this.value;
+        var p = (aiCfgState.presets || []).find(function (x) { return x.id === pid; });
+        if (p) {
+          if (p.base_url) document.getElementById('aiBaseUrl').value = p.base_url;
+          if (p.model) document.getElementById('aiTextModel').value = p.model;
+          document.getElementById('aiVisionModel').value = p.vision_model || '';
+        }
+        updateAiProviderNote();
+      };
+
+      function loadAiConfig(openModalAfter) {
+        return apiFetch('/api/admin/ai/config').then(function (data) {
+          aiCfgState = data || aiCfgState;
+          renderAiStatusBadge();
+          populateAiProviderSelect();
+          document.getElementById('aiBaseUrl').value = data.base_url || '';
+          document.getElementById('aiTextModel').value = data.model || '';
+          document.getElementById('aiVisionModel').value = data.vision_model || '';
+          document.getElementById('aiApiKey').value = '';
+          document.getElementById('aiKeyState').textContent = data.has_api_key ? ('已配置 ' + (data.api_key_masked || '')) : '未配置';
+          document.getElementById('aiTestResult').style.display = 'none';
+          if (openModalAfter) document.getElementById('aiConfigModal').className = 'overlay show';
+        }).catch(function (err) {
+          if (openModalAfter) toast('读取 AI 配置失败：' + err.message);
+        });
+      }
+
+      document.getElementById('btnOpenAiConfig').onclick = function () {
+        if (!authToken) { showLogin('请先登录'); return; }
+        loadAiConfig(true);
+      };
+      document.getElementById('aiAssistStatusBadge').onclick = function () {
+        loadAiConfig(true);
+      };
+      document.getElementById('btnAiCfgClose').onclick = function () {
+        document.getElementById('aiConfigModal').className = 'overlay';
+      };
+      document.getElementById('btnClearAiKey').onclick = function () {
+        if (!confirm('确定清空已保存的大模型 API Key 吗？')) return;
+        apiFetch('/api/admin/ai/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clear_api_key: true })
+        }).then(function (data) {
+          aiCfgState = data;
+          renderAiStatusBadge();
+          document.getElementById('aiKeyState').textContent = '未配置';
+          document.getElementById('aiApiKey').value = '';
+          toast('已清空 API Key');
+        }).catch(function (err) { alert('清空失败：' + err.message); });
+      };
+      document.getElementById('btnAiCfgSave').onclick = function () {
+        var payload = {
+          provider: document.getElementById('aiProviderSel').value,
+          base_url: document.getElementById('aiBaseUrl').value.trim(),
+          model: document.getElementById('aiTextModel').value.trim(),
+          vision_model: document.getElementById('aiVisionModel').value.trim()
+        };
+        var k = document.getElementById('aiApiKey').value.trim();
+        if (k) payload.api_key = k;
+        apiFetch('/api/admin/ai/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (data) {
+          aiCfgState = data;
+          renderAiStatusBadge();
+          document.getElementById('aiApiKey').value = '';
+          document.getElementById('aiKeyState').textContent = data.has_api_key ? ('已配置 ' + (data.api_key_masked || '')) : '未配置';
+          toast('AI 模型配置已保存');
+        }).catch(function (err) { alert('保存失败：' + err.message); });
+      };
+      document.getElementById('btnAiTestConn').onclick = function () {
+        var box = document.getElementById('aiTestResult');
+        box.style.display = 'block';
+        box.style.background = '#f1f5f9';
+        box.style.color = '#334155';
+        box.textContent = '正在测试连通性，请稍候...';
+        var payload = {
+          provider: document.getElementById('aiProviderSel').value,
+          base_url: document.getElementById('aiBaseUrl').value.trim(),
+          model: document.getElementById('aiTextModel').value.trim()
+        };
+        var k = document.getElementById('aiApiKey').value.trim();
+        if (k) payload.api_key = k;
+        apiFetch('/api/admin/ai/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (data) {
+          if (data.ok) {
+            box.style.background = '#dcfce7';
+            box.style.color = '#166534';
+            box.textContent = '连接成功！模型：' + data.model + '（耗时 ' + data.latency_ms + 'ms）';
+          } else {
+            box.style.background = '#fee2e2';
+            box.style.color = '#991b1b';
+            box.textContent = data.error || '连接失败';
+          }
+        }).catch(function (err) {
+          box.style.background = '#fee2e2';
+          box.style.color = '#991b1b';
+          box.textContent = '测试失败：' + err.message;
+        });
+      };
+
+      // AI 对话与草案工作台
+      function syncAiTargetOptions() {
+        var sel = document.getElementById('aiAssistTarget');
+        var cur = sel.value;
+        var html = '<option value="">（新建或由 AI 自动判断目标商户）</option>';
+        for (var i = 0; i < rulesState.length; i++) {
+          var r = rulesState[i];
+          html += '<option value="' + esc(r.TargetStoreId) + '">' + esc(r.MerchantName) + ' (' + esc(r.TargetStoreId) + ')</option>';
+        }
+        sel.innerHTML = html;
+        sel.value = cur;
+      }
+
+      document.getElementById('btnOpenAiAssist').onclick = function () {
+        if (!authToken) { showLogin('请先登录'); return; }
+        syncAiTargetOptions();
+        loadAiConfig(false);
+        document.getElementById('aiAssistModal').className = 'overlay show';
+      };
+      document.getElementById('btnAiAssistClose').onclick = function () {
+        document.getElementById('aiAssistModal').className = 'overlay';
+      };
+      document.getElementById('btnAiClearChat').onclick = function () {
+        aiHistory = [];
+        aiProposals = [];
+        aiPendingImages = [];
+        renderAiThumbs();
+        document.getElementById('aiChatBox').innerHTML = '<div class="ai-msg ai-msg-bot">对话已清空，请继续粘贴菜单文字、导入文件或上传菜单图片。</div>';
+      };
+
+      function renderAiThumbs() {
+        var wrap = document.getElementById('aiImgThumbs');
+        wrap.innerHTML = aiPendingImages.map(function (src, i) {
+          return '<div class="ai-thumb"><img src="' + esc(src) + '" alt="菜单图" /><button type="button" onclick="window.__rmAiImg(' + i + ')">×</button></div>';
+        }).join('');
+      }
+      window.__rmAiImg = function (idx) {
+        aiPendingImages.splice(idx, 1);
+        renderAiThumbs();
+      };
+
+      function compressImageFile(file) {
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function (ev) {
+            var img = new Image();
+            img.onload = function () {
+              var maxSide = 1600;
+              var w = img.width, h = img.height;
+              if (w > maxSide || h > maxSide) {
+                if (w >= h) { h = Math.round(h * maxSide / w); w = maxSide; }
+                else { w = Math.round(w * maxSide / h); h = maxSide; }
+              }
+              var cv = document.createElement('canvas');
+              cv.width = w; cv.height = h;
+              var ctx = cv.getContext('2d');
+              ctx.fillStyle = '#fff';
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+              resolve(cv.toDataURL('image/jpeg', 0.82));
+            };
+            img.onerror = function () { reject(new Error('图片读取失败')); };
+            img.src = ev.target.result;
+          };
+          reader.onerror = function () { reject(new Error('文件读取失败')); };
+          reader.readAsDataURL(file);
+        });
+      }
+
+      function addImageFiles(fileList) {
+        var files = Array.prototype.slice.call(fileList || []);
+        files.forEach(function (f) {
+          if (!/^image\//i.test(f.type || '')) return;
+          if (aiPendingImages.length >= 3) { toast('单次最多上传 3 张菜单图片'); return; }
+          compressImageFile(f).then(function (dataUrl) {
+            if (aiPendingImages.length < 3) {
+              aiPendingImages.push(dataUrl);
+              renderAiThumbs();
+            }
+          }).catch(function (err) { toast(err.message); });
+        });
+      }
+
+      document.getElementById('btnAiImportText').onclick = function () {
+        document.getElementById('aiTextFileInp').click();
+      };
+      document.getElementById('aiTextFileInp').onchange = function () {
+        var f = this.files && this.files[0];
+        this.value = '';
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function (ev) {
+          var inp = document.getElementById('aiUserInput');
+          var prefix = inp.value.trim() ? (inp.value.trim() + '\n') : '';
+          inp.value = prefix + '以下是菜单文件「' + f.name + '」的内容：\n' + String(ev.target.result || '').slice(0, 12000);
+          toast('已导入菜单文本：' + f.name);
+        };
+        reader.readAsText(f, 'utf-8');
+      };
+      document.getElementById('btnAiImportImg').onclick = function () {
+        document.getElementById('aiImageFileInp').click();
+      };
+      document.getElementById('aiImageFileInp').onchange = function () {
+        addImageFiles(this.files);
+        this.value = '';
+      };
+      document.getElementById('aiUserInput').addEventListener('paste', function (e) {
+        var items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        var imgs = [];
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].type && items[i].type.indexOf('image/') === 0) {
+            var file = items[i].getAsFile();
+            if (file) imgs.push(file);
+          }
+        }
+        if (imgs.length > 0) addImageFiles(imgs);
+      });
+      document.getElementById('aiUserInput').addEventListener('keydown', function (e) {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          document.getElementById('btnAiSend').click();
+        }
+      });
+
+      function appendAiUserBubble(text, imgs) {
+        var box = document.getElementById('aiChatBox');
+        var div = document.createElement('div');
+        div.className = 'ai-msg ai-msg-user';
+        div.textContent = text || '（上传菜单图片识别）';
+        if (imgs && imgs.length > 0) {
+          var row = document.createElement('div');
+          row.className = 'ai-thumbs';
+          row.innerHTML = imgs.map(function (u) {
+            return '<img src="' + esc(u) + '" style="width:52px;height:52px;object-fit:cover;border-radius:4px;" />';
+          }).join('');
+          div.appendChild(row);
+        }
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function appendAiBotBubble(reply, proposal) {
+        var box = document.getElementById('aiChatBox');
+        var div = document.createElement('div');
+        div.className = 'ai-msg ai-msg-bot';
+        div.textContent = reply || '';
+        if (proposal && proposal.rule) {
+          var pIdx = aiProposals.push(proposal) - 1;
+          var r = proposal.rule;
+          var diff = proposal.diff || {};
+          var card = document.createElement('div');
+          card.className = 'ai-draft-card';
+          var titleText = proposal.action === 'create'
+            ? ('【新建商户草案】' + esc(r.MerchantName) + ' (' + esc(r.TargetStoreId) + ')')
+            : ('【增量更新草案】' + esc(r.MerchantName) + ' (' + esc(r.TargetStoreId) + ')');
+          var h = '<div style="font-weight:bold;color:#1d4ed8;margin-bottom:6px;">' + titleText + '</div>';
+          if ((diff.added_categories || []).length > 0) {
+            h += '<div><b>分类：</b>' + diff.added_categories.map(function (x) { return '<span class="tag-chip tag-add">+' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          if ((diff.added_keywords || []).length > 0) {
+            h += '<div><b>新增菜品词(' + diff.added_keywords.length + ')：</b>' + diff.added_keywords.map(function (x) { return '<span class="tag-chip tag-add">+' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          if ((diff.removed_keywords || []).length > 0) {
+            h += '<div><b>移除菜品词：</b>' + diff.removed_keywords.map(function (x) { return '<span class="tag-chip tag-del">-' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          if ((diff.added_excludes || []).length > 0) {
+            h += '<div><b>新增排除词：</b>' + diff.added_excludes.map(function (x) { return '<span class="tag-chip tag-ex">' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          if ((diff.added_disabled_items || []).length > 0) {
+            h += '<div><b>下架/沽清：</b>' + diff.added_disabled_items.map(function (x) { return '<span class="tag-chip tag-dis">下架:' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          if ((diff.removed_disabled_items || []).length > 0) {
+            h += '<div><b>恢复上架：</b>' + diff.removed_disabled_items.map(function (x) { return '<span class="tag-chip tag-add">上架:' + esc(x) + '</span>'; }).join('') + '</div>';
+          }
+          h += '<div style="color:#475569;margin-top:4px;">出餐：默认 ' + esc(r.DefaultPrepMinutes) + ' 分 / 短时 ' + esc(r.ShortPrepMinutes) + ' 分 ｜ 配送：' + esc(r.DeliveryMethod || '商户配送') + '</div>';
+          if (Array.isArray(proposal.conflicts) && proposal.conflicts.length > 0) {
+            h += '<div class="tag-chip tag-warn" style="display:block;margin-top:6px;padding:5px 8px;">⚠ 检测到跨商户关键词冲突：' +
+              proposal.conflicts.slice(0, 8).map(function (c) { return esc(c.keyword) + '↔' + esc(c.other_merchant) + '(' + esc(c.conflict_with) + ')'; }).join('；') +
+              '</div>';
+          }
+          h += '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-gray btn-sm" onclick="window.__applyAiProposal(' + pIdx + ', false)">暂存到规则列表</button>' +
+            '<button type="button" class="btn btn-green btn-sm" onclick="window.__applyAiProposal(' + pIdx + ', true)">立即保存并下发前台</button>' +
+            '</div>';
+          card.innerHTML = h;
+          div.appendChild(card);
+        }
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+      }
+
+      window.__applyAiProposal = function (pIdx, saveNow) {
+        var prop = aiProposals[pIdx];
+        if (!prop || !prop.rule) return;
+        var r = prop.rule;
+        var existingIdx = -1;
+        for (var i = 0; i < rulesState.length; i++) {
+          if (rulesState[i].TargetStoreId === r.TargetStoreId) { existingIdx = i; break; }
+        }
+        if (existingIdx >= 0) {
+          rulesState[existingIdx] = r;
+        } else {
+          rulesState.push(r);
+        }
+        renderRules();
+        syncAiTargetOptions();
+        if (!saveNow) {
+          toast('已暂存至规则列表，可关闭弹窗后继续编辑或统一保存');
+          return;
+        }
+        apiFetch('/api/admin/rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ merchant_routes: rulesState })
+        }).then(function (data) {
+          rulesState = data.merchant_routes || rulesState;
+          renderRules();
+          syncAiTargetOptions();
+          toast('已保存生效并下发给 ' + data.pushed_frontdesk_count + ' 台在线前台');
+        }).catch(function (err) {
+          alert('保存失败：' + err.message);
+        });
+      };
+
+      document.getElementById('btnAiSend').onclick = function () {
+        var btn = this;
+        var msg = document.getElementById('aiUserInput').value.trim();
+        var imgs = aiPendingImages.slice();
+        if (!msg && imgs.length === 0) { toast('请输入菜单文字或上传菜单图片'); return; }
+        var mode = document.getElementById('aiAssistMode').value;
+        var targetSid = document.getElementById('aiAssistTarget').value;
+        if (mode === 'update' && !targetSid) { alert('增量更新模式下，请先在下拉框选择目标合作商户'); return; }
+
+        appendAiUserBubble(msg, imgs);
+        document.getElementById('aiUserInput').value = '';
+        aiPendingImages = [];
+        renderAiThumbs();
+        btn.disabled = true;
+        btn.textContent = 'AI 解析中...';
+
+        apiFetch('/api/admin/ai/assist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: mode,
+            target_store_id: targetSid,
+            message: msg,
+            images: imgs,
+            history: aiHistory
+          })
+        }).then(function (data) {
+          if (!data.ok) {
+            appendAiBotBubble('提示：' + (data.error || '解析失败'), null);
+            return;
+          }
+          aiHistory.push({ role: 'user', content: msg || '（菜单图片识别）' });
+          aiHistory.push({ role: 'assistant', content: data.reply || '' });
+          if (aiHistory.length > 12) aiHistory = aiHistory.slice(-12);
+          appendAiBotBubble(data.reply, data.proposal);
+        }).catch(function (err) {
+          appendAiBotBubble('请求失败：' + err.message, null);
+        }).finally(function () {
+          btn.disabled = false;
+          btn.textContent = '发送解析';
+        });
+      };
+
+      // 菜品上下架 / 沽清管理
+      function renderDishToggleList() {
+        var box = document.getElementById('dishToggleList');
+        if (dishToggleIdx < 0 || !rulesState[dishToggleIdx]) { box.innerHTML = ''; return; }
+        var r = rulesState[dishToggleIdx];
+        var names = [];
+        var seen = {};
+        (r.MatchKeywords || []).concat(Object.keys(dishToggleSet)).forEach(function (x) {
+          var s = String(x || '').trim();
+          if (!s) return;
+          var k = s.toLowerCase();
+          if (seen[k]) return;
+          seen[k] = true;
+          names.push(s);
+        });
+        if (names.length === 0) {
+          box.innerHTML = '<div style="padding:18px;text-align:center;color:#64748b;font-size:13px;">暂无菜品关键词，可在上方输入框手动添加要下架的菜名</div>';
+          return;
+        }
+        box.innerHTML = names.map(function (n, idx) {
+          var isDis = Boolean(dishToggleSet[n]);
+          return '<div class="dish-toggle-row">' +
+            '<span style="' + (isDis ? 'color:#b91c1c;text-decoration:line-through;font-weight:600;' : 'color:#0f172a;') + '">' + esc(n) + '</span>' +
+            '<button type="button" class="btn btn-sm ' + (isDis ? 'btn-red' : 'btn-green') + '" data-dish-idx="' + idx + '">' +
+            (isDis ? '已下架（点此上架）' : '在售（点此下架）') + '</button></div>';
+        }).join('');
+        var btns = box.querySelectorAll('button[data-dish-idx]');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].onclick = function () {
+            var n = names[parseInt(this.getAttribute('data-dish-idx'), 10)];
+            if (dishToggleSet[n]) delete dishToggleSet[n];
+            else dishToggleSet[n] = true;
+            renderDishToggleList();
+          };
+        }
+      }
+
+      window.__openDishToggle = function (idx) {
+        dishToggleIdx = idx;
+        var r = rulesState[idx];
+        dishToggleSet = {};
+        (r.DisabledItems || []).forEach(function (x) {
+          var s = String(x || '').trim();
+          if (s) dishToggleSet[s] = true;
+        });
+        document.getElementById('dishToggleTitle').textContent = '菜品上下架 / 沽清管理 — ' + r.MerchantName;
+        document.getElementById('dishManualInput').value = '';
+        renderDishToggleList();
+        document.getElementById('dishToggleModal').className = 'overlay show';
+      };
+      document.getElementById('btnDishManualAdd').onclick = function () {
+        var v = document.getElementById('dishManualInput').value.trim();
+        if (!v) return;
+        dishToggleSet[v] = true;
+        document.getElementById('dishManualInput').value = '';
+        renderDishToggleList();
+      };
+      document.getElementById('btnDishRestoreAll').onclick = function () {
+        dishToggleSet = {};
+        renderDishToggleList();
+      };
+      document.getElementById('btnDishToggleCancel').onclick = function () {
+        document.getElementById('dishToggleModal').className = 'overlay';
+      };
+      document.getElementById('btnDishToggleSave').onclick = function () {
+        if (dishToggleIdx < 0 || !rulesState[dishToggleIdx]) return;
+        rulesState[dishToggleIdx].DisabledItems = Object.keys(dishToggleSet);
+        apiFetch('/api/admin/rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ merchant_routes: rulesState })
+        }).then(function (data) {
+          rulesState = data.merchant_routes || rulesState;
+          renderRules();
+          document.getElementById('dishToggleModal').className = 'overlay';
+          toast('已保存上下架状态并下发给 ' + data.pushed_frontdesk_count + ' 台在线前台');
+        }).catch(function (err) {
+          alert('保存失败：' + err.message);
+        });
+      };
+
+      window.__resumeMerchantAccept = function (storeId) {
+        apiFetch('/api/merchant/pause?store_id=' + encodeURIComponent(storeId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'open' })
+        }).then(function () {
+          toast('已恢复商户接单：' + storeId);
+          loadRules();
+        }).catch(function (err) {
+          alert('恢复接单失败：' + err.message);
         });
       };
 

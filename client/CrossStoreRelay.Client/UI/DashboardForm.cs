@@ -32,6 +32,8 @@ namespace CrossStoreRelay.Client.UI
         private ComboBox _cboPrinter;
         private Button _btnArchive;
         private Button _btnMarkReady;
+        private Button _btnPauseAccept;
+        private Timer _pauseUiTimer;
         private CheckBox _chkShowArchived;
 
         public bool AllowRealClose { get; set; }
@@ -162,6 +164,10 @@ namespace CrossStoreRelay.Client.UI
                 Button btnReject = MakeButton("拒单", Color.FromArgb(220, 38, 38));
                 btnReject.Click += OnRejectClick;
                 flow.Controls.Add(btnReject);
+
+                _btnPauseAccept = MakeButton("暂停接单", Color.FromArgb(153, 27, 27));
+                _btnPauseAccept.Click += OnPauseAcceptClick;
+                flow.Controls.Add(_btnPauseAccept);
 
                 Button btnReprint = MakeButton("补打小票", Color.FromArgb(14, 116, 144));
                 btnReprint.Click += OnReprintClick;
@@ -320,6 +326,17 @@ namespace CrossStoreRelay.Client.UI
             {
                 SafeUi(delegate() { RefreshOrders(); });
             };
+            if (_isMerchant)
+            {
+                _ordering.MerchantPauseChanged += delegate()
+                {
+                    SafeUi(delegate() { RefreshPauseButtonUi(); });
+                };
+                _pauseUiTimer = new Timer();
+                _pauseUiTimer.Interval = 1000;
+                _pauseUiTimer.Tick += delegate(object s, EventArgs e) { RefreshPauseButtonUi(); };
+                _pauseUiTimer.Start();
+            }
             _ordering.CriticalAlert += delegate(string title, OrderRecord rec)
             {
                 SafeUi(delegate()
@@ -841,6 +858,155 @@ namespace CrossStoreRelay.Client.UI
             else
             {
                 _lblBanner.Text = "已取消自动接单，恢复为人工点击接单。";
+            }
+        }
+
+        private void RefreshPauseButtonUi()
+        {
+            if (_btnPauseAccept == null) return;
+            bool paused = _ordering.IsMerchantPaused;
+            if (!paused)
+            {
+                _btnPauseAccept.Text = "暂停接单";
+                _btnPauseAccept.BackColor = Color.FromArgb(153, 27, 27);
+                return;
+            }
+            if (_ordering.MerchantPauseMode == "timed")
+            {
+                long rem = _ordering.MerchantPauseUntil - JsonHelper.UnixNow();
+                if (rem < 0) rem = 0;
+                long mins = rem / 60;
+                long secs = rem % 60;
+                _btnPauseAccept.Text = string.Format("恢复接单({0}:{1:00})", mins, secs);
+            }
+            else
+            {
+                _btnPauseAccept.Text = "已停单(点恢复)";
+            }
+            _btnPauseAccept.BackColor = Color.FromArgb(22, 163, 74);
+        }
+
+        private void OnPauseAcceptClick(object sender, EventArgs e)
+        {
+            if (_ordering.IsMerchantPaused)
+            {
+                _ordering.UpdateMerchantPause("open", 0, "minute", "");
+                _lblBanner.BackColor = Color.FromArgb(220, 252, 231);
+                _lblBanner.ForeColor = Color.FromArgb(20, 83, 45);
+                _lblBanner.Text = "已恢复正常接单。";
+                return;
+            }
+
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "暂停 / 拒绝接单设置";
+                dlg.Size = new Size(410, 310);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Font = new Font("Microsoft YaHei UI", 9.0f);
+
+                RadioButton rbTimed = new RadioButton();
+                rbTimed.Text = "定时暂停（到期自动恢复接单）";
+                rbTimed.AutoSize = true;
+                rbTimed.Checked = true;
+                rbTimed.Location = new Point(18, 16);
+                dlg.Controls.Add(rbTimed);
+
+                NumericUpDown numVal = new NumericUpDown();
+                numVal.Minimum = 1;
+                numVal.Maximum = 1440;
+                numVal.Value = 30;
+                numVal.Location = new Point(38, 80);
+                numVal.Size = new Size(76, 26);
+                dlg.Controls.Add(numVal);
+
+                ComboBox cboUnit = new ComboBox();
+                cboUnit.DropDownStyle = ComboBoxStyle.DropDownList;
+                cboUnit.Items.Add("分钟");
+                cboUnit.Items.Add("小时");
+                cboUnit.SelectedIndex = 0;
+                cboUnit.Location = new Point(124, 80);
+                cboUnit.Size = new Size(80, 26);
+                dlg.Controls.Add(cboUnit);
+
+                int[] qMins = new int[] { 15, 30, 60, 120 };
+                string[] qLabels = new string[] { "15分", "30分", "1小时", "2小时" };
+                for (int i = 0; i < qMins.Length; i++)
+                {
+                    int mv = qMins[i];
+                    Button qb = new Button();
+                    qb.Text = qLabels[i];
+                    qb.Location = new Point(38 + i * 74, 44);
+                    qb.Size = new Size(66, 26);
+                    qb.Click += delegate(object s2, EventArgs e2)
+                    {
+                        rbTimed.Checked = true;
+                        if (mv >= 60 && mv % 60 == 0) { numVal.Value = mv / 60; cboUnit.SelectedIndex = 1; }
+                        else { numVal.Value = mv; cboUnit.SelectedIndex = 0; }
+                    };
+                    dlg.Controls.Add(qb);
+                }
+
+                RadioButton rbManual = new RadioButton();
+                rbManual.Text = "完全拒绝接单（直到手动点「恢复接单」）";
+                rbManual.AutoSize = true;
+                rbManual.Location = new Point(18, 120);
+                dlg.Controls.Add(rbManual);
+
+                Label lblR = new Label();
+                lblR.Text = "暂停原因（同步显示给前台）：";
+                lblR.AutoSize = true;
+                lblR.Location = new Point(18, 156);
+                dlg.Controls.Add(lblR);
+
+                ComboBox cboReason = new ComboBox();
+                cboReason.DropDownStyle = ComboBoxStyle.DropDown;
+                cboReason.Items.AddRange(new string[] { "高峰期繁忙，暂不接单", "后厨备餐积压", "今日已打烊" });
+                cboReason.Text = "高峰期繁忙，暂不接单";
+                cboReason.Location = new Point(18, 180);
+                cboReason.Size = new Size(354, 26);
+                dlg.Controls.Add(cboReason);
+
+                Button btnOk = new Button();
+                btnOk.Text = "确认暂停接单";
+                btnOk.BackColor = Color.FromArgb(185, 28, 28);
+                btnOk.ForeColor = Color.White;
+                btnOk.FlatStyle = FlatStyle.Flat;
+                btnOk.Location = new Point(186, 224);
+                btnOk.Size = new Size(106, 30);
+                btnOk.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(btnOk);
+
+                Button btnCancel = new Button();
+                btnCancel.Text = "取消";
+                btnCancel.Location = new Point(300, 224);
+                btnCancel.Size = new Size(72, 30);
+                btnCancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(btnCancel);
+
+                dlg.AcceptButton = btnOk;
+                dlg.CancelButton = btnCancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string reason = (cboReason.Text ?? "").Trim();
+                if (rbManual.Checked)
+                {
+                    _ordering.UpdateMerchantPause("manual", 0, "minute", reason);
+                    _lblBanner.BackColor = Color.FromArgb(254, 202, 202);
+                    _lblBanner.ForeColor = Color.FromArgb(153, 27, 27);
+                    _lblBanner.Text = "已完全停止接单，新订单将自动拒单；恢复请点击「已停单(点恢复)」。";
+                }
+                else
+                {
+                    string unit = cboUnit.SelectedIndex == 1 ? "hour" : "minute";
+                    int dv = (int)numVal.Value;
+                    _ordering.UpdateMerchantPause("timed", dv, unit, reason);
+                    _lblBanner.BackColor = Color.FromArgb(254, 202, 202);
+                    _lblBanner.ForeColor = Color.FromArgb(153, 27, 27);
+                    _lblBanner.Text = "已开启定时暂停接单：" + dv + (unit == "hour" ? " 小时" : " 分钟") + "，到期将自动恢复。";
+                }
             }
         }
 
