@@ -92,7 +92,7 @@ function createDefaultRules() {
       CommissionType: 'percent',
       CommissionRate: 0,
       CommissionPerOrderYuan: 0,
-      DeliveryMethod: '商户配送至前台'
+      DeliveryMethod: '商户配送'
     }
   ];
 }
@@ -282,7 +282,7 @@ function parseNonNegativeYuan(val) {
 /** 规范化约定配送方式（最长 40 字，空值回退默认） */
 function normalizeDeliveryMethod(val) {
   const s = String(val === undefined || val === null ? '' : val).trim();
-  return s ? s.slice(0, 40) : '商户配送至前台';
+  return s ? s.slice(0, 40) : '商户配送';
 }
 
 /** 格式化抽成方式与标准说明 */
@@ -681,6 +681,10 @@ function handleMessage(session, text) {
       handleOrderStatusUpdate(session, msg);
       break;
 
+    case 'order_ready':
+      handleOrderReady(session, msg);
+      break;
+
     case 'call_alert':
       handleCallAlert(session, msg);
       break;
@@ -952,6 +956,70 @@ function handleCallAlert(session, msg) {
     store_id: 'server',
     source_store_id: storeId
   }));
+}
+
+/** 处理合作商户手动触发的「已出餐（通知前台自提）」事件（不改变 Accepted 终态与财务结算） */
+function handleOrderReady(session, msg) {
+  const payload = msg.payload || {};
+  const orderSn = String(payload.order_sn || '').trim();
+  if (!orderSn) return;
+
+  if (session.role !== 'merchant') {
+    log('WARN', `非商户角色越权触发已出餐被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
+    return;
+  }
+
+  const existing = orderCache.get(orderSn);
+  if (!existing) {
+    log('WARN', `拒绝标记不存在的订单已出餐: ${session.id} store=${session.storeId} sn=${orderSn}`);
+    return;
+  }
+  if (existing.targetStoreId !== session.storeId) {
+    log('WARN', `跨店越权标记已出餐被拦截: ${session.id} store=${session.storeId} orderTarget=${existing.targetStoreId}`);
+    return;
+  }
+  if (existing.status !== 'Accepted') {
+    log('INFO', `订单尚未接单，忽略已出餐请求: sn=${orderSn} status=${existing.status}`);
+    return;
+  }
+  if (existing.data.ready_at && Number(existing.data.ready_at) > 0) {
+    return;
+  }
+
+  const readyAt = unixNow();
+  existing.data.ready_at = readyAt;
+  existing.data.updated_at = readyAt;
+  existing.updatedAt = readyAt;
+  appendOrderJournal(existing);
+
+  const sourceStoreId = existing.sourceStoreId || '';
+  const targetStoreId = existing.targetStoreId || session.storeId;
+  const notifyMsg = buildEnvelope('order_ready', {
+    order_sn: orderSn,
+    source_store_id: sourceStoreId,
+    target_store_id: targetStoreId,
+    merchant_name: existing.data.merchant_name || targetStoreId,
+    computer_name: existing.data.computer_name || '',
+    ready_at: readyAt,
+    operator: payload.operator || session.storeId
+  }, {
+    msg_id: msg.msg_id || genMsgId(),
+    store_id: session.storeId,
+    source_store_id: sourceStoreId,
+    target_store_id: targetStoreId,
+    role: session.role
+  });
+
+  let delivered = 0;
+  for (const client of clients.values()) {
+    if (!client.authenticated) continue;
+    const isSourceFrontdesk = sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer');
+    const isSameMerchant = client.storeId === targetStoreId && client.role === 'merchant';
+    if (isSourceFrontdesk || isSameMerchant) {
+      if (sendJson(client, notifyMsg) && isSourceFrontdesk) delivered++;
+    }
+  }
+  log('INFO', `订单已出餐通知: sn=${orderSn} merchant=${targetStoreId} 回传前台数=${delivered}`);
 }
 
 /** 校验老板总控后台管理接口 Token（严格仅认 adminToken） */

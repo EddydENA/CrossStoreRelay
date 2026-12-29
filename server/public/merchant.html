@@ -265,6 +265,7 @@
       <input id="autoStart" type="time" value="10:00" style="padding:2px 4px;border:1px solid #fdba74;border-radius:4px;font-size:12px;" />
       <span>~</span>
       <input id="autoEnd" type="time" value="22:00" style="padding:2px 4px;border:1px solid #fdba74;border-radius:4px;font-size:12px;" />
+      <label style="border-left:1px solid #fdba74;padding-left:10px;"><input id="chkOrderReady" type="checkbox" /> 启用「已出餐」通知</label>
       <span id="audioHint" style="color:#b45309;">首次打开请点左侧开启声音</span>
     </div>
 
@@ -425,6 +426,7 @@
       var chkAutoSched = document.getElementById('chkAutoSched');
       var autoStart = document.getElementById('autoStart');
       var autoEnd = document.getElementById('autoEnd');
+      var chkOrderReady = document.getElementById('chkOrderReady');
       var autoAcceptTimers = {};
       var audioHint = document.getElementById('audioHint');
       var orderListEl = document.getElementById('orderList');
@@ -446,6 +448,7 @@
         if (typeof saved.autoSched === 'boolean') chkAutoSched.checked = saved.autoSched;
         if (saved.autoStart) autoStart.value = saved.autoStart;
         if (saved.autoEnd) autoEnd.value = saved.autoEnd;
+        if (typeof saved.orderReady === 'boolean') chkOrderReady.checked = saved.orderReady;
         var urlParams = new URLSearchParams(location.search);
         var qStore = urlParams.get('store_id');
         if (qStore) storeIdInput.value = qStore;
@@ -464,7 +467,8 @@
             autoDelay: Math.max(0, Math.min(300, parseInt(numAutoDelay.value, 10) || 0)),
             autoSched: chkAutoSched.checked,
             autoStart: autoStart.value || '10:00',
-            autoEnd: autoEnd.value || '22:00'
+            autoEnd: autoEnd.value || '22:00',
+            orderReady: chkOrderReady.checked
           }));
         } catch (e) {}
       }
@@ -508,6 +512,10 @@
       chkAutoSched.onchange = saveConfig;
       autoStart.onchange = saveConfig;
       autoEnd.onchange = saveConfig;
+      chkOrderReady.onchange = function () {
+        saveConfig();
+        renderOrders();
+      };
 
       // Tab 切换
       var tabEls = document.querySelectorAll('.nav-tab');
@@ -914,6 +922,13 @@
           html += '<button class="btn btn-accept" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__acceptOrder(\'' + escapeHtml(o.order_sn) + '\')">立即接单</button>';
           html += '<button class="btn btn-reject" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__toggleReject(\'' + escapeHtml(o.order_sn) + '\')">拒单</button>';
           html += '<button class="btn btn-print" onclick="window.__printOrder(\'' + escapeHtml(o.order_sn) + '\')">打印小票</button>';
+          if (chkOrderReady.checked && o.status === 'Accepted') {
+            if (o.ready_at && o.ready_at > 0) {
+              html += '<button class="btn" style="background:#0d9488;padding:9px 14px;" disabled>已通知取餐</button>';
+            } else {
+              html += '<button class="btn" style="background:#0d9488;padding:9px 14px;font-weight:bold;" onclick="window.__markReady(\'' + escapeHtml(o.order_sn) + '\')">已出餐（通知自提）</button>';
+            }
+          }
           html += '</div>';
           if (!isTerminal && activeRejectSn === o.order_sn) {
             html += '<div class="reject-box">';
@@ -984,6 +999,33 @@
         var reason = prompt('请输入拒单原因：', '食材售罄');
         if (reason === null) return;
         sendStatus(sn, 'Rejected', reason);
+      };
+      window.__markReady = function (sn) {
+        var o = orders[sn];
+        if (!o || o.status !== 'Accepted' || (o.ready_at && o.ready_at > 0)) return;
+        if (!ws || ws.readyState !== 1) {
+          alert('当前未连接服务器');
+          return;
+        }
+        var nowSec = Math.floor(Date.now() / 1000);
+        ws.send(JSON.stringify({
+          msg_id: String(Date.now()) + Math.random().toString(16).slice(2, 10),
+          type: 'order_ready',
+          store_id: storeIdInput.value.trim(),
+          source_store_id: o.source_store_id || '',
+          target_store_id: storeIdInput.value.trim(),
+          role: 'merchant',
+          timestamp: nowSec,
+          payload: {
+            order_sn: sn,
+            source_store_id: o.source_store_id || '',
+            target_store_id: storeIdInput.value.trim(),
+            operator: storeIdInput.value.trim(),
+            ready_at: nowSec
+          }
+        }));
+        o.ready_at = nowSec;
+        renderOrders();
       };
 
       function startRepeatAlertLoop() {
@@ -1086,6 +1128,12 @@
               if (orders[u.order_sn]) {
                 orders[u.order_sn].status = u.status;
                 orders[u.order_sn].reject_reason = u.reject_reason || '';
+                renderOrders();
+              }
+            } else if (msg.type === 'order_ready' && msg.payload) {
+              var rd = msg.payload;
+              if (orders[rd.order_sn]) {
+                orders[rd.order_sn].ready_at = rd.ready_at || Math.floor(Date.now() / 1000);
                 renderOrders();
               }
             } else if (msg.type === 'sync_state' && msg.payload && Array.isArray(msg.payload.orders)) {

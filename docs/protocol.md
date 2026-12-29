@@ -319,3 +319,30 @@ Created（采集到新单）
   "order": { "...": "..." }
 }
 ```
+
+---
+
+## 「已出餐通知（前台自提）」WebSocket 协议：`order_ready`
+
+仅在商户端与前台端**同时开启**「已出餐通知」开关时用于前台自提提醒。该事件仅写入 `ready_at` 时间戳，**不会修改**订单 `status`（保持 `Accepted`），对月度对账与 `.xlsx` 计算零干扰。
+
+```json
+{
+  "msg_id": "a1b2c3d4e5f6",
+  "type": "order_ready",
+  "store_id": "merchant_demo",
+  "source_store_id": "store_front_01",
+  "target_store_id": "merchant_demo",
+  "role": "merchant",
+  "timestamp": 1798560000,
+  "payload": {
+    "order_sn": "ORD20261230001",
+    "source_store_id": "store_front_01",
+    "target_store_id": "merchant_demo",
+    "merchant_name": "示例商户",
+    "computer_name": "A08",
+    "ready_at": 1798560000,
+    "operator": "merchant_demo"
+  }
+}
+```

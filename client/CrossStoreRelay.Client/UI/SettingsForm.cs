@@ -47,6 +47,7 @@ namespace CrossStoreRelay.Client.UI
         private CheckBox _chkAutoAcceptSchedule;
         private TextBox _txtAutoStart;
         private TextBox _txtAutoEnd;
+        private CheckBox _chkEnableOrderReady;
 
         public AppConfig ResultConfig { get; private set; }
 
@@ -174,9 +175,9 @@ namespace CrossStoreRelay.Client.UI
 
             // 分组三：语音（商户端额外包含热敏小票打印设置，网吧端不需要打印机）
             GroupBox grpAudioPrt = new GroupBox();
-            grpAudioPrt.Text = _isMerchant ? "二、语音提醒与热敏小票打印" : "三、语音提醒";
+            grpAudioPrt.Text = _isMerchant ? "二、语音提醒与热敏小票打印" : "三、语音提醒与自提通知";
             grpAudioPrt.Location = new Point(14, y);
-            grpAudioPrt.Size = new Size(536, _isMerchant ? 198 : 62);
+            grpAudioPrt.Size = new Size(536, _isMerchant ? 198 : 96);
 
             _chkEnableAudio = new CheckBox();
             _chkEnableAudio.Text = "启用本地语音播报";
@@ -243,6 +244,15 @@ namespace CrossStoreRelay.Client.UI
                 grpAudioPrt.Controls.Add(_chkPrintOnNew);
             }
 
+            if (!_isMerchant)
+            {
+                _chkEnableOrderReady = new CheckBox();
+                _chkEnableOrderReady.Text = "启用「已出餐」自提弹窗提醒（需商户端同步开启）";
+                _chkEnableOrderReady.AutoSize = true;
+                _chkEnableOrderReady.Location = new Point(14, 62);
+                grpAudioPrt.Controls.Add(_chkEnableOrderReady);
+            }
+
             this.Controls.Add(grpAudioPrt);
             y += grpAudioPrt.Height + 12;
 
@@ -250,9 +260,9 @@ namespace CrossStoreRelay.Client.UI
             if (_isMerchant)
             {
                 GroupBox grpAuto = new GroupBox();
-                grpAuto.Text = "三、自动接单配置";
+                grpAuto.Text = "三、自动接单与出餐通知";
                 grpAuto.Location = new Point(14, y);
-                grpAuto.Size = new Size(536, 98);
+                grpAuto.Size = new Size(536, 132);
 
                 _chkAutoAccept = new CheckBox();
                 _chkAutoAccept.Text = "启用自动接单";
@@ -278,6 +288,12 @@ namespace CrossStoreRelay.Client.UI
                 AddLabel(grpAuto, "至", 204, 62);
                 _txtAutoEnd = AddTextBox(grpAuto, 226, 58, 66);
                 AddLabel(grpAuto, "（HH:mm，支持跨零点如 11:00 至 02:00）", 300, 62);
+
+                _chkEnableOrderReady = new CheckBox();
+                _chkEnableOrderReady.Text = "启用「已出餐」通知（前台自提时显示手动出餐按钮）";
+                _chkEnableOrderReady.AutoSize = true;
+                _chkEnableOrderReady.Location = new Point(14, 96);
+                grpAuto.Controls.Add(_chkEnableOrderReady);
 
                 this.Controls.Add(grpAuto);
                 y += grpAuto.Height + 14;
@@ -371,6 +387,10 @@ namespace CrossStoreRelay.Client.UI
             }
 
             _chkEnableAudio.Checked = _sourceConfig.EnableAudio;
+            if (_chkEnableOrderReady != null)
+            {
+                _chkEnableOrderReady.Checked = _sourceConfig.EnableOrderReadyNotify;
+            }
             int repeat = _sourceConfig.MerchantRepeatAlertSeconds;
             _numRepeatSec.Value = (repeat >= 0 && repeat <= 600) ? repeat : 30;
 
@@ -542,6 +562,10 @@ namespace CrossStoreRelay.Client.UI
             }
 
             _sourceConfig.EnableAudio = _chkEnableAudio.Checked;
+            if (_chkEnableOrderReady != null)
+            {
+                _sourceConfig.EnableOrderReadyNotify = _chkEnableOrderReady.Checked;
+            }
             _sourceConfig.MerchantRepeatAlertSeconds = (int)_numRepeatSec.Value;
             if (_isMerchant)
             {

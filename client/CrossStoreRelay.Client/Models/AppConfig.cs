@@ -142,6 +142,7 @@ namespace CrossStoreRelay.Client.Models
         public int OrderTimeoutSeconds { get; set; }
         public string AudioDir { get; set; }
         public bool EnableAudio { get; set; }
+        public bool EnableOrderReadyNotify { get; set; }
         public int MerchantRepeatAlertSeconds { get; set; }
         public bool AutoAcceptEnabled { get; set; }
         public int AutoAcceptDelaySeconds { get; set; }
@@ -169,6 +170,7 @@ namespace CrossStoreRelay.Client.Models
             OrderTimeoutSeconds = 180;
             AudioDir = "audio";
             EnableAudio = false;
+            EnableOrderReadyNotify = false;
             MerchantRepeatAlertSeconds = 30;
             AutoAcceptEnabled = false;
             AutoAcceptDelaySeconds = 5;

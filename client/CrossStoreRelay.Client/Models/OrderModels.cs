@@ -96,6 +96,7 @@ namespace CrossStoreRelay.Client.Models
         public bool DeliveredAck { get; set; }
         public int EstimatedPrepMinutes { get; set; }
         public long LastAlertAt { get; set; }
+        public long ReadyAt { get; set; }
 
         public OrderRecord()
         {
@@ -116,6 +117,7 @@ namespace CrossStoreRelay.Client.Models
             DeliveredAck = false;
             EstimatedPrepMinutes = 0;
             LastAlertAt = 0;
+            ReadyAt = 0;
         }
 
         /// <summary>
@@ -124,6 +126,14 @@ namespace CrossStoreRelay.Client.Models
         public bool IsTerminal
         {
             get { return Status == OrderStatus.Accepted || Status == OrderStatus.Rejected; }
+        }
+
+        /// <summary>
+        /// 商户是否已手动标记「已出餐」。
+        /// </summary>
+        public bool IsReady
+        {
+            get { return ReadyAt > 0; }
         }
 
         public decimal TotalAmountYuan
@@ -137,7 +147,7 @@ namespace CrossStoreRelay.Client.Models
             {
                 case OrderStatus.Created: return "已采集";
                 case OrderStatus.Pending: return "已转发/待接单";
-                case OrderStatus.Accepted: return "商家已接单";
+                case OrderStatus.Accepted: return IsReady ? "已接单 · 已出餐" : "商家已接单";
                 case OrderStatus.Rejected: return "商家已拒单";
                 case OrderStatus.Timeout: return "超时未接单";
                 default: return Status.ToString();
@@ -258,6 +268,7 @@ namespace CrossStoreRelay.Client.Models
             d["created_at"] = CreatedAt;
             d["updated_at"] = UpdatedAt;
             d["estimated_prep_minutes"] = EstimatePrepMinutes();
+            d["ready_at"] = ReadyAt;
 
             List<object> itemList = new List<object>();
             if (Items != null)
@@ -286,6 +297,7 @@ namespace CrossStoreRelay.Client.Models
             o.CreatedAt = JsonHelper.GetLong(dict, "created_at", JsonHelper.UnixNow());
             o.UpdatedAt = JsonHelper.GetLong(dict, "updated_at", o.CreatedAt);
             o.EstimatedPrepMinutes = JsonHelper.GetInt(dict, "estimated_prep_minutes", 0);
+            o.ReadyAt = JsonHelper.GetLong(dict, "ready_at", 0);
             o.Status = ParseStatus(JsonHelper.GetString(dict, "status"));
 
             List<Dictionary<string, object>> items = JsonHelper.GetDictList(dict, "items");

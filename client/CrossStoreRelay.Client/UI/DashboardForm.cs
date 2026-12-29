@@ -31,6 +31,7 @@ namespace CrossStoreRelay.Client.UI
         private Label _lblBanner;
         private ComboBox _cboPrinter;
         private Button _btnArchive;
+        private Button _btnMarkReady;
         private CheckBox _chkShowArchived;
 
         public bool AllowRealClose { get; set; }
@@ -165,6 +166,11 @@ namespace CrossStoreRelay.Client.UI
                 Button btnReprint = MakeButton("补打小票", Color.FromArgb(14, 116, 144));
                 btnReprint.Click += OnReprintClick;
                 flow.Controls.Add(btnReprint);
+
+                _btnMarkReady = MakeButton("已出餐", Color.FromArgb(13, 148, 136));
+                _btnMarkReady.Visible = _core.Config.EnableOrderReadyNotify;
+                _btnMarkReady.Click += OnMarkReadyClick;
+                flow.Controls.Add(_btnMarkReady);
             }
             else
             {
@@ -427,8 +433,16 @@ namespace CrossStoreRelay.Client.UI
                 }
                 else if (o.Status == OrderStatus.Accepted)
                 {
-                    row.DefaultCellStyle.BackColor = Color.FromArgb(220, 252, 231);
-                    row.DefaultCellStyle.ForeColor = Color.FromArgb(20, 83, 45);
+                    if (o.IsReady)
+                    {
+                        row.DefaultCellStyle.BackColor = Color.FromArgb(204, 251, 241);
+                        row.DefaultCellStyle.ForeColor = Color.FromArgb(17, 94, 89);
+                    }
+                    else
+                    {
+                        row.DefaultCellStyle.BackColor = Color.FromArgb(220, 252, 231);
+                        row.DefaultCellStyle.ForeColor = Color.FromArgb(20, 83, 45);
+                    }
                 }
                 else if (o.Status == OrderStatus.Rejected || o.Status == OrderStatus.Timeout)
                 {
@@ -572,6 +586,25 @@ namespace CrossStoreRelay.Client.UI
             }
         }
 
+        private void OnMarkReadyClick(object sender, EventArgs e)
+        {
+            string sn = GetSelectedOrderSn();
+            if (string.IsNullOrEmpty(sn))
+            {
+                MessageBox.Show("请先选择一条订单", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string err;
+            if (!_ordering.MerchantMarkReady(sn, out err))
+            {
+                MessageBox.Show(err, "无法标记已出餐", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            _lblBanner.BackColor = Color.FromArgb(204, 251, 241);
+            _lblBanner.ForeColor = Color.FromArgb(17, 94, 89);
+            _lblBanner.Text = "已通知前台出餐自提：" + sn;
+        }
+
         private void OnResendClick(object sender, EventArgs e)
         {
             string sn = GetSelectedOrderSn();
@@ -641,6 +674,10 @@ namespace CrossStoreRelay.Client.UI
                 this.Text = titleText;
                 _lblRole.Text = titleText;
                 RefreshQuickAutoAcceptLabel();
+                if (_btnMarkReady != null)
+                {
+                    _btnMarkReady.Visible = _core.Config.EnableOrderReadyNotify;
+                }
 
                 if (_cboPrinter != null)
                 {

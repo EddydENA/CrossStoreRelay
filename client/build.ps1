@@ -136,6 +136,7 @@ $mCfg.PrimaryServerUrl = $liveUrl
 $mCfg.FallbackServerUrl = $liveUrl
 $mCfg.AuthToken = $merchantToken
 $mCfg.EnableAudio = $true
+$mCfg | Add-Member -NotePropertyName "EnableOrderReadyNotify" -NotePropertyValue $false -Force
 $mCfg.MerchantRepeatAlertSeconds = 30
 $mCfg | Add-Member -NotePropertyName "AutoAcceptEnabled" -NotePropertyValue $false -Force
 $mCfg | Add-Member -NotePropertyName "AutoAcceptDelaySeconds" -NotePropertyValue 5 -Force

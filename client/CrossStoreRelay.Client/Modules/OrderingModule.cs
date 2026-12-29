@@ -286,6 +286,7 @@ namespace CrossStoreRelay.Client.Modules
                 _config.AutoAcceptStartTime = newCfg.AutoAcceptStartTime ?? "10:00";
                 _config.AutoAcceptEndTime = newCfg.AutoAcceptEndTime ?? "22:00";
                 _config.EnableAudio = newCfg.EnableAudio;
+                _config.EnableOrderReadyNotify = newCfg.EnableOrderReadyNotify;
                 if (newCfg.Printer != null) _config.Printer = newCfg.Printer;
             }
             if (!newCfg.AutoAcceptEnabled)
@@ -719,6 +720,70 @@ namespace CrossStoreRelay.Client.Modules
         }
 
         /// <summary>
+        /// 合作商户手动标记已接单订单「已出餐」，发送 order_ready 通知前台自提（不影响 Accepted 终态与财务结算）。
+        /// </summary>
+        public bool MerchantMarkReady(string orderSn, out string error)
+        {
+            error = "";
+            bool readyEnabled;
+            lock (_configLock)
+            {
+                readyEnabled = _config.EnableOrderReadyNotify;
+            }
+            if (!readyEnabled)
+            {
+                error = "请先在【系统设置】开启「已出餐」通知";
+                return false;
+            }
+            if (string.IsNullOrEmpty(orderSn))
+            {
+                error = "请先选择一条订单";
+                return false;
+            }
+
+            OrderRecord rec;
+            long now = JsonHelper.UnixNow();
+            lock (_ordersLock)
+            {
+                if (!_orders.TryGetValue(orderSn, out rec))
+                {
+                    error = "未找到该订单";
+                    return false;
+                }
+                if (rec.Status != OrderStatus.Accepted)
+                {
+                    error = "仅「商家已接单」的订单可以标记已出餐";
+                    return false;
+                }
+                if (rec.IsReady)
+                {
+                    error = "该订单已通知前台取餐，请勿重复操作";
+                    return false;
+                }
+                rec.ReadyAt = now;
+                rec.UpdatedAt = now;
+            }
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["order_sn"] = rec.OrderSn;
+            payload["source_store_id"] = rec.SourceStoreId;
+            payload["target_store_id"] = rec.TargetStoreId;
+            payload["merchant_name"] = rec.MerchantName;
+            payload["computer_name"] = rec.ComputerName;
+            payload["ready_at"] = rec.ReadyAt;
+            payload["operator"] = _config.StoreId;
+
+            ProtocolMessage msg = ProtocolMessage.Create("order_ready", _config.StoreId, _config.Role, payload);
+            msg.source_store_id = rec.SourceStoreId;
+            msg.target_store_id = rec.TargetStoreId;
+            _core.SendOrEnqueue(msg);
+
+            Logger.Info("商户已标记出餐并通知前台自提: sn=" + rec.OrderSn);
+            RaiseOrderChanged(rec);
+            return true;
+        }
+
+        /// <summary>
         /// 应用来自远端的状态更新（带防状态回退终态锁）。
         /// </summary>
         public bool ApplyRemoteStatus(string orderSn, OrderStatus newStatus, string rejectReason)
@@ -880,6 +945,38 @@ namespace CrossStoreRelay.Client.Modules
                     }
                 }
             }
+            else if (msg.type == "order_ready")
+            {
+                string sn = JsonHelper.GetString(msg.payload, "order_sn");
+                long readyAt = JsonHelper.GetLong(msg.payload, "ready_at", JsonHelper.UnixNow());
+                if (readyAt <= 0) readyAt = JsonHelper.UnixNow();
+                if (!string.IsNullOrEmpty(sn))
+                {
+                    OrderRecord rec = null;
+                    bool newlyReady = false;
+                    lock (_ordersLock)
+                    {
+                        if (_orders.TryGetValue(sn, out rec) && !rec.IsReady)
+                        {
+                            rec.ReadyAt = readyAt;
+                            rec.UpdatedAt = readyAt;
+                            newlyReady = true;
+                        }
+                    }
+                    if (rec != null && newlyReady)
+                    {
+                        bool isMerchantRole = string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase);
+                        bool alertEnabled;
+                        lock (_configLock) { alertEnabled = _config.EnableOrderReadyNotify; }
+                        if (!isMerchantRole && alertEnabled)
+                        {
+                            _core.Audio.EnqueueAccepted();
+                            RaiseCriticalAlert("商户已出餐，请前往自提", rec);
+                        }
+                        RaiseOrderChanged(rec);
+                    }
+                }
+            }
             else if (msg.type == "order_status_update")
             {
                 string sn = JsonHelper.GetString(msg.payload, "order_sn");
@@ -954,6 +1051,13 @@ namespace CrossStoreRelay.Client.Modules
                             existing.Status = rec.Status;
                             existing.RejectReason = rec.RejectReason;
                             existing.UpdatedAt = rec.UpdatedAt;
+                            if (rec.ReadyAt > 0) existing.ReadyAt = rec.ReadyAt;
+                            rec = existing;
+                            updated = true;
+                        }
+                        else if (!existing.IsReady && rec.ReadyAt > 0)
+                        {
+                            existing.ReadyAt = rec.ReadyAt;
                             rec = existing;
                             updated = true;
                         }

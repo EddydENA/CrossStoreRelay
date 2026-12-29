@@ -172,6 +172,7 @@
     <label style="font-size:12px;font-weight:600;color:#334155;">前台密钥：</label>
     <input id="frontToken" type="password" placeholder="填写 authToken 或 adminToken" style="width:230px;" />
     <button class="btn" id="btnConnect">连接并加载商户</button>
+    <label style="font-size:12px;color:#334155;"><input id="chkReadyAlert" type="checkbox" /> 启用已出餐自提提醒</label>
     <span style="font-size:12px;color:#64748b;">无需安装任何商业收银软件，收款后直接录单转发合作商户</span>
   </div>
 
@@ -272,6 +273,7 @@
 
       var storeIdEl = document.getElementById('storeId');
       var tokenEl = document.getElementById('frontToken');
+      var chkReadyAlert = document.getElementById('chkReadyAlert');
       var wsBadge = document.getElementById('wsBadge');
       var alertBar = document.getElementById('alertBar');
       var selMerchant = document.getElementById('selMerchant');
@@ -286,13 +288,15 @@
         var saved = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
         if (saved.storeId) storeIdEl.value = saved.storeId;
         if (saved.token) tokenEl.value = saved.token;
+        if (typeof saved.readyAlert === 'boolean') chkReadyAlert.checked = saved.readyAlert;
       } catch (e) {}
 
       function saveCfg() {
         try {
           localStorage.setItem(LS_KEY, JSON.stringify({
             storeId: storeIdEl.value.trim(),
-            token: tokenEl.value.trim()
+            token: tokenEl.value.trim(),
+            readyAlert: chkReadyAlert.checked
           }));
         } catch (e) {}
       }
@@ -344,6 +348,7 @@
       }
 
       selMerchant.onchange = renderQuickChips;
+      chkReadyAlert.onchange = saveCfg;
 
       function renderCart() {
         if (cart.length === 0) {
@@ -419,7 +424,7 @@
           return '<div class="order-card ' + esc(o.status) + '">' +
             '<div class="order-head">' +
             '<span>' + esc(o.computer_name || '吧台') + ' · ' + esc(o.merchant_name || o.target_store_id) + '</span>' +
-            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span></span>' +
+            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span>' + (o.ready_at ? ' <span class="badge" style="background:#ccfbf1;color:#115e59;">已出餐</span>' : '') + '</span>' +
             '</div>' +
             '<div class="order-body">' + itemsHtml + '</div>' +
             '<div class="order-meta">单号：' + esc(o.order_sn) + ' | ' + esc(fmtTime(o.created_at)) + (o.remark ? (' | 备注：' + esc(o.remark)) : '') + rej + '</div>' +
@@ -507,6 +512,15 @@
               }
               if (u.status === 'Rejected') {
                 showAlert('商家已拒单：' + u.order_sn + (u.reject_reason ? ('（' + u.reject_reason + '）') : ''), true);
+              }
+            } else if (msg.type === 'order_ready' && msg.payload) {
+              var rd = msg.payload;
+              if (orders[rd.order_sn]) {
+                orders[rd.order_sn].ready_at = rd.ready_at || Math.floor(Date.now() / 1000);
+                renderOrders();
+              }
+              if (chkReadyAlert.checked) {
+                showAlert('商户已出餐，请前往自提：' + (rd.computer_name || '吧台') + ' / ' + rd.order_sn, false);
               }
             }
           } catch (e) {}
