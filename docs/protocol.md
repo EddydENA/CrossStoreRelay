@@ -269,3 +269,53 @@ Created（采集到新单）
 - 若命中 `MatchCategories`（分类名）或 `MatchKeywords`（菜品名关键字），则提取命中子集，封装为发往该 `TargetStoreId` 的合作订单；
 - 未命中任何商户规则的订单（网吧内部茶水/零食/免费服务）自动屏蔽。
 - 若需在联调时放行全部订单，可将 `ForwardAllWhenNoRuleMatch` 设为 `true` 并配置默认 `DefaultTargetStoreId`。
+
+---
+
+## HTTP 推单与前台接口（免 WebSocket 接入）
+
+所有 `/api/frontdesk/*` 接口仅接受 `authToken`（前台密钥）或 `adminToken`（总控密钥），通过请求头 `X-Auth-Token` 或查询参数 `?token=` 传递（严禁使用商户专属密钥调用）。
+
+### 1. 查询合作商户列表：`GET /api/frontdesk/merchants`
+返回已脱敏的合作商户列表（不含 `MerchantToken`），供 `/desk` 网页点单台或外部系统动态渲染：
+```json
+{
+  "ok": true,
+  "brand_name": "跨店点单",
+  "default_source_store_id": "store_front_01",
+  "merchants": [
+    {
+      "target_store_id": "merchant_demo",
+      "merchant_name": "示例商户",
+      "match_keywords": ["招牌鸡排饭", "黄金薯条"],
+      "default_prep_minutes": 15,
+      "short_prep_minutes": 10
+    }
+  ]
+}
+```
+
+### 2. 前台 HTTP 推单：`POST /api/frontdesk/order`
+将订单直接写入云端账本并实时推送给在线的目标合作商户终端。`items[]` 支持 `unit_price_fen`（整数分）或 `unit_price_yuan`（元）；未传 `order_sn` 时自动生成 `WEB<北京时间戳><4位随机数>`。
+```json
+{
+  "source_store_id": "store_front_01",
+  "target_store_id": "merchant_demo",
+  "computer_name": "A08",
+  "items": [
+    { "name": "招牌鸡排饭 [微辣]", "amount": 1, "unit_price_yuan": 22.00 }
+  ],
+  "remark": "少辣"
+}
+```
+响应：
+```json
+{
+  "ok": true,
+  "order_sn": "WEB202612300230001234",
+  "status": "Pending",
+  "delivered_count": 1,
+  "message": "已路由至目标商户",
+  "order": { "...": "..." }
+}
+```

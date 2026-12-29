@@ -1,0 +1,18 @@
+services:
+  cross-store-relay:
+    build: .
+    container_name: cross-store-relay
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # 持久化订单流水、商户规则及首次启动自动生成的 data/config.json
+      - ./server/data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      - RELAY_HOST=0.0.0.0
+      - RELAY_WS_PORT=8080
+      # 可选：自定义品牌抬头与固定密钥（不填时首次启动自动生成随机密钥并写入 data/config.json）
+      # - RELAY_BRAND_NAME=示例门店
+      # - RELAY_ADMIN_TOKEN=adm_your_secret_admin_token
+      # - RELAY_TOKEN=frt_your_secret_frontdesk_token

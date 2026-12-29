@@ -13,12 +13,27 @@ using CrossStoreRelay.Client.Models;
 namespace CrossStoreRelay.Client.DataSources
 {
     /// <summary>
+    /// 最近捕获的 9100 原始小票记录（供系统设置调试预览）。
+    /// </summary>
+    public class CapturedTicketRecord
+    {
+        public string ReceivedAtText { get; set; }
+        public string RawText { get; set; }
+        public string ParsedSummary { get; set; }
+        public bool ParsedOk { get; set; }
+    }
+
+    /// <summary>
     /// 虚拟打印机 TCP 9100 监听器。
     /// 拦截通过 Windows 虚拟打印机（Generic / Text Only -> TCP 127.0.0.1:9100 Raw）
-    /// 输出的明文小票流，不占用实体小票机端口。
+    /// 输出的明文小票流，不占用实体小票机端口，并保留最近 10 条原始小票供排查调试。
     /// </summary>
     public class TcpPrintListener : IOrderDataSource
     {
+        private const int MaxRecentTickets = 10;
+        private static readonly object _recentLock = new object();
+        private static readonly List<CapturedTicketRecord> _recentTickets = new List<CapturedTicketRecord>();
+
         private static readonly Regex SeatRegex = new Regex(@"(?:机位|桌号|座位|台号|卡号)\s*[:：]?\s*([A-Za-z0-9\-]+)", RegexOptions.Compiled);
         private static readonly Regex RemarkRegex = new Regex(@"备注\s*[:：]\s*(.+)$", RegexOptions.Compiled);
         private static readonly Regex ItemRegex = new Regex(@"^(.+?)\s+[xX\*×]\s*(\d+)(?:\s+[¥￥]?(\d+(?:\.\d{1,2})?))?$", RegexOptions.Compiled);
@@ -41,6 +56,85 @@ namespace CrossStoreRelay.Client.DataSources
         {
             _host = string.IsNullOrEmpty(host) ? "127.0.0.1" : host;
             _port = port > 0 ? port : 9100;
+        }
+
+        /// <summary>
+        /// 获取最近收到的 9100 原始小票列表（最新在前）。
+        /// </summary>
+        public static List<CapturedTicketRecord> GetRecentTickets()
+        {
+            lock (_recentLock)
+            {
+                return new List<CapturedTicketRecord>(_recentTickets);
+            }
+        }
+
+        /// <summary>
+        /// 向指定 9100 监听地址发送一条标准示例明文小票，验证虚拟打印机端口与解析链路。
+        /// </summary>
+        public static bool SendTestTicket(string host, int port, out string error)
+        {
+            error = "";
+            string targetHost = string.IsNullOrEmpty(host) ? "127.0.0.1" : host;
+            int targetPort = port > 0 ? port : 9100;
+            try
+            {
+                string sn = "TEST" + JsonHelper.BeijingNow().ToString("HHmmss");
+                string sample =
+                    "=== 虚拟打印机联调测试 ===\r\n" +
+                    "单号：" + sn + "\r\n" +
+                    "机位：A08\r\n" +
+                    "--------------------------\r\n" +
+                    "招牌鸡排饭 x1 22.00\r\n" +
+                    "黄金薯条 ×2 ￥8.00\r\n" +
+                    "--------------------------\r\n" +
+                    "备注：9100 端口测试小票\r\n";
+                byte[] data = Encoding.UTF8.GetBytes(sample);
+                using (TcpClient client = new TcpClient())
+                {
+                    client.Connect(targetHost, targetPort);
+                    using (NetworkStream ns = client.GetStream())
+                    {
+                        ns.Write(data, 0, data.Length);
+                        ns.Flush();
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "连接 " + targetHost + ":" + targetPort + " 失败（请确认已勾选启用并保存）：" + ex.Message;
+                return false;
+            }
+        }
+
+        private static void RecordTicket(string rawText, OrderRecord parsed)
+        {
+            CapturedTicketRecord rec = new CapturedTicketRecord();
+            rec.ReceivedAtText = JsonHelper.BeijingNow().ToString("yyyy-MM-dd HH:mm:ss");
+            rec.RawText = rawText ?? "";
+            if (parsed != null)
+            {
+                rec.ParsedOk = true;
+                rec.ParsedSummary = "单号=" + parsed.OrderSn +
+                    " | 机位=" + (string.IsNullOrEmpty(parsed.ComputerName) ? "吧台" : parsed.ComputerName) +
+                    " | 合计=¥" + parsed.TotalAmountYuan.ToString("0.00") +
+                    " | 菜品=" + parsed.GetItemsSummary();
+            }
+            else
+            {
+                rec.ParsedOk = false;
+                rec.ParsedSummary = "未能提取出有效菜品行（请参考格式：商品名 x数量 单价）";
+            }
+
+            lock (_recentLock)
+            {
+                _recentTickets.Insert(0, rec);
+                while (_recentTickets.Count > MaxRecentTickets)
+                {
+                    _recentTickets.RemoveAt(_recentTickets.Count - 1);
+                }
+            }
         }
 
         public void Start()
@@ -135,6 +229,7 @@ namespace CrossStoreRelay.Client.DataSources
 
                     string text = DecodeSmart(raw);
                     OrderRecord order = ParseTicketText(text);
+                    RecordTicket(text, order);
                     if (order != null)
                     {
                         order.SourceName = Name;
@@ -167,7 +262,7 @@ namespace CrossStoreRelay.Client.DataSources
 
         /// <summary>
         /// 解析明文小票内容为 OrderRecord。
-        /// 支持机位、备注、单号及常见 "商品名 x数量 单价" 格式。
+        /// 支持机位、备注、单号及常见 "商品名 x数量 单价"（支持 x/X/*/× 与 ¥/￥）格式。
         /// </summary>
         public static OrderRecord ParseTicketText(string ticketText)
         {

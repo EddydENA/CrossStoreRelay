@@ -1,0 +1,12 @@
+.git
+.gitignore
+client
+docs
+deploy
+server/data
+server/backups
+server/config.json
+*.log
+*.jsonl
+*.pid
+node_modules

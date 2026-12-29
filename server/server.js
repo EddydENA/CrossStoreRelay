@@ -17,10 +17,12 @@ const { URL } = require('url');
 const { buildOrdersXlsxBuffer } = require('./xlsx_export');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
+const DATA_DIR = path.join(__dirname, 'data');
+const DATA_CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const MERCHANT_HTML_PATH = path.join(__dirname, 'public', 'merchant.html');
 const ADMIN_HTML_PATH = path.join(__dirname, 'public', 'admin.html');
+const DESK_HTML_PATH = path.join(__dirname, 'public', 'desk.html');
 const AUDIO_DIR = path.join(__dirname, 'public', 'audio');
-const DATA_DIR = path.join(__dirname, 'data');
 const RULES_PATH = path.join(DATA_DIR, 'rules.json');
 const ORDERS_LOG_PATH = path.join(DATA_DIR, 'orders.jsonl');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -94,7 +96,9 @@ function createDefaultRules() {
   ];
 }
 
-/** 读取服务端基础配置 */
+let autoInitNotice = null;
+
+/** 读取服务端基础配置；若无配置文件且未传入环境变量密钥，自动在 data/config.json 生成随机密钥 */
 function loadConfig() {
   let cfg = {
     host: '0.0.0.0',
@@ -103,7 +107,7 @@ function loadConfig() {
     tlsCertPath: '',
     tlsKeyPath: '',
     brandName: '跨店点单',
-    authToken: 'change-me-token',
+    authToken: '',
     adminToken: '',
     merchantTokens: {},
     sourceStoreNames: {
@@ -115,9 +119,15 @@ function loadConfig() {
     stores: []
   };
 
+  let loadedFromFile = false;
   if (fs.existsSync(CONFIG_PATH)) {
     const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
     cfg = Object.assign(cfg, JSON.parse(raw));
+    loadedFromFile = true;
+  } else if (fs.existsSync(DATA_CONFIG_PATH)) {
+    const raw = fs.readFileSync(DATA_CONFIG_PATH, 'utf8');
+    cfg = Object.assign(cfg, JSON.parse(raw));
+    loadedFromFile = true;
   }
 
   if (process.env.RELAY_WS_PORT) cfg.wsPort = parseInt(process.env.RELAY_WS_PORT, 10);
@@ -125,6 +135,27 @@ function loadConfig() {
   if (process.env.RELAY_TOKEN) cfg.authToken = process.env.RELAY_TOKEN;
   if (process.env.RELAY_ADMIN_TOKEN) cfg.adminToken = process.env.RELAY_ADMIN_TOKEN;
   if (process.env.RELAY_HOST) cfg.host = process.env.RELAY_HOST;
+  if (process.env.RELAY_BRAND_NAME) cfg.brandName = process.env.RELAY_BRAND_NAME;
+
+  if (!loadedFromFile && !process.env.RELAY_TOKEN) {
+    ensureDataDir();
+    cfg.authToken = 'frt_' + crypto.randomBytes(12).toString('hex');
+    if (!cfg.adminToken) {
+      cfg.adminToken = 'adm_' + crypto.randomBytes(12).toString('hex');
+    }
+    try {
+      fs.writeFileSync(DATA_CONFIG_PATH, JSON.stringify(cfg, null, 2), { encoding: 'utf8', mode: 0o600 });
+      autoInitNotice = {
+        path: DATA_CONFIG_PATH,
+        adminToken: cfg.adminToken,
+        authToken: cfg.authToken
+      };
+    } catch (err) {
+      console.error('写入自动初始化配置文件失败:', err.message);
+    }
+  } else if (!cfg.authToken) {
+    cfg.authToken = 'change-me-token';
+  }
 
   // P0-1：强制保底 maxCachedOrders >= 50000，防止旧 config.json 中的小数值截断月度对账
   if (process.env.RELAY_MAX_CACHED_ORDERS) {
@@ -625,60 +656,28 @@ function handleMessage(session, text) {
   }
 }
 
-function handleOrderNew(session, msg) {
-  // 财务安全：仅允许网吧前台角色上报新订单，严禁商户或观察者伪造发单记账
-  if (session.role !== 'frontdesk') {
-    log('WARN', `非前台角色伪造新单被拦截: ${session.id} role=${session.role} store=${session.storeId}`);
-    sendJson(session, buildEnvelope('order_ack', {
-      ref_msg_id: msg.msg_id || '',
-      order_sn: (msg.payload && msg.payload.order_sn) || '',
-      ok: false,
-      delivered_count: 0,
-      message: '无权发送新订单'
-    }));
-    return;
-  }
-
-  const payload = msg.payload || {};
-  const orderSn = payload.order_sn || '';
-  const sourceStoreId = msg.source_store_id || payload.source_store_id || session.storeId;
-  const targetStoreId = msg.target_store_id || payload.target_store_id || session.storeId;
-
+/**
+ * 统一的前台下单入库与商户 WS 转发函数（供 WebSocket order_new 与 HTTP POST /api/frontdesk/order 共用）。
+ */
+function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
+  const opts = extra || {};
+  const orderSn = String(payload.order_sn || '').trim();
+  const targetStoreId = String(opts.targetStoreId || payload.target_store_id || sourceStoreId || '').trim();
   if (!orderSn) {
-    sendJson(session, buildEnvelope('order_ack', {
-      ref_msg_id: msg.msg_id || '',
-      order_sn: '',
-      ok: false,
-      delivered_count: 0,
-      message: '缺少 order_sn'
-    }));
-    return;
+    return { ok: false, status: '', delivered_count: 0, order: null, message: '缺少 order_sn' };
   }
 
   const existing = orderCache.get(orderSn);
   if (existing && (existing.status === 'Accepted' || existing.status === 'Rejected')) {
-    sendJson(session, buildEnvelope('order_status_update', {
-      order_sn: orderSn,
-      source_store_id: existing.sourceStoreId,
-      target_store_id: existing.targetStoreId,
-      status: existing.status,
-      reject_reason: existing.data.reject_reason || '',
-      updated_at: existing.updatedAt
-    }, {
-      store_id: existing.targetStoreId,
-      source_store_id: existing.sourceStoreId,
-      target_store_id: existing.targetStoreId,
-      role: 'server'
-    }));
-    sendJson(session, buildEnvelope('order_ack', {
-      ref_msg_id: msg.msg_id || '',
-      order_sn: orderSn,
+    return {
       ok: true,
-      delivered_count: 0,
+      alreadyTerminal: true,
+      existing: existing,
       status: existing.status,
+      delivered_count: 0,
+      order: existing.data,
       message: '订单已处于终态，已同步最新状态'
-    }));
-    return;
+    };
   }
 
   const nowSec = unixNow();
@@ -708,17 +707,17 @@ function handleOrderNew(session, msg) {
   appendOrderJournal(entry);
 
   const forwardMsg = buildEnvelope('order_new', normalizedPayload, {
-    msg_id: msg.msg_id || genMsgId(),
+    msg_id: opts.msgId || genMsgId(),
     store_id: sourceStoreId,
     source_store_id: sourceStoreId,
     target_store_id: targetStoreId,
-    role: session.role
+    role: 'frontdesk'
   });
 
   let delivered = 0;
   for (const client of clients.values()) {
     if (!client.authenticated) continue;
-    if (client.id === session.id) continue;
+    if (opts.excludeClientId && client.id === opts.excludeClientId) continue;
     if (client.storeId === targetStoreId && (client.role === 'merchant' || client.role === 'viewer')) {
       if (sendJson(client, forwardMsg)) delivered++;
     }
@@ -726,13 +725,74 @@ function handleOrderNew(session, msg) {
 
   log('INFO', `订单转发: sn=${orderSn} ${sourceStoreId} -> ${targetStoreId} 送达商户数=${delivered}`);
 
+  return {
+    ok: true,
+    alreadyTerminal: false,
+    status: 'Pending',
+    delivered_count: delivered,
+    order: normalizedPayload,
+    message: delivered > 0 ? '已路由至目标商户' : '目标商户当前离线，已缓存在服务端'
+  };
+}
+
+function handleOrderNew(session, msg) {
+  // 财务安全：仅允许网吧前台角色上报新订单，严禁商户或观察者伪造发单记账
+  if (session.role !== 'frontdesk') {
+    log('WARN', `非前台角色伪造新单被拦截: ${session.id} role=${session.role} store=${session.storeId}`);
+    sendJson(session, buildEnvelope('order_ack', {
+      ref_msg_id: msg.msg_id || '',
+      order_sn: (msg.payload && msg.payload.order_sn) || '',
+      ok: false,
+      delivered_count: 0,
+      message: '无权发送新订单'
+    }));
+    return;
+  }
+
+  const payload = msg.payload || {};
+  const sourceStoreId = msg.source_store_id || payload.source_store_id || session.storeId;
+  const targetStoreId = msg.target_store_id || payload.target_store_id || session.storeId;
+  const res = submitOrderFromFrontdesk(sourceStoreId, payload, {
+    targetStoreId: targetStoreId,
+    msgId: msg.msg_id,
+    excludeClientId: session.id
+  });
+
+  if (!res.ok) {
+    sendJson(session, buildEnvelope('order_ack', {
+      ref_msg_id: msg.msg_id || '',
+      order_sn: payload.order_sn || '',
+      ok: false,
+      delivered_count: 0,
+      message: res.message
+    }));
+    return;
+  }
+
+  if (res.alreadyTerminal && res.existing) {
+    const existing = res.existing;
+    sendJson(session, buildEnvelope('order_status_update', {
+      order_sn: res.order.order_sn,
+      source_store_id: existing.sourceStoreId,
+      target_store_id: existing.targetStoreId,
+      status: existing.status,
+      reject_reason: existing.data.reject_reason || '',
+      updated_at: existing.updatedAt
+    }, {
+      store_id: existing.targetStoreId,
+      source_store_id: existing.sourceStoreId,
+      target_store_id: existing.targetStoreId,
+      role: 'server'
+    }));
+  }
+
   sendJson(session, buildEnvelope('order_ack', {
     ref_msg_id: msg.msg_id || '',
-    order_sn: orderSn,
+    order_sn: res.order.order_sn,
     ok: true,
-    delivered_count: delivered,
-    status: 'Pending',
-    message: delivered > 0 ? '已路由至目标商户' : '目标商户当前离线，已缓存在服务端'
+    delivered_count: res.delivered_count,
+    status: res.status,
+    message: res.message
   }, {
     store_id: 'server',
     source_store_id: sourceStoreId,
@@ -1899,6 +1959,140 @@ function serveHtml(res, filePath, missingText) {
   }
 }
 
+/** 校验前台推单与手工点单接口密钥（仅允许 authToken 或 adminToken，严禁商户密钥调用） */
+function isFrontdeskAuthorized(req, reqUrl) {
+  const token = (req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
+  if (!token) return false;
+  const frontTok = String(config.authToken || '').trim();
+  const adminTok = getEffectiveAdminToken();
+  return Boolean((frontTok && token === frontTok) || (adminTok && token === adminTok));
+}
+
+/** 处理 /api/frontdesk/* 接口（供网页点单台 /desk 与外部系统 HTTP 推单使用） */
+async function handleFrontdeskApi(req, res, reqUrl) {
+  const p = reqUrl.pathname;
+  const ip = getClientIp(req);
+  const lockedSec = isIpLocked(ip);
+  if (lockedSec > 0) {
+    sendJsonResponse(res, 429, { ok: false, error: `尝试次数过多，请 ${lockedSec} 秒后再试` });
+    return;
+  }
+
+  if (!isFrontdeskAuthorized(req, reqUrl)) {
+    recordAuthFailure(ip);
+    sendJsonResponse(res, 401, { ok: false, error: '鉴权失败，请填写正确的前台接入密钥' });
+    return;
+  }
+  clearAuthFailure(ip);
+
+  if (p === '/api/frontdesk/merchants' && req.method === 'GET') {
+    const defaultSrc = (config.sourceStoreNames && Object.keys(config.sourceStoreNames)[0]) || 'store_front_01';
+    const merchants = currentRules.map((r) => ({
+      target_store_id: r.TargetStoreId,
+      merchant_name: r.MerchantName,
+      match_keywords: Array.isArray(r.MatchKeywords) ? r.MatchKeywords : [],
+      default_prep_minutes: r.DefaultPrepMinutes || 15,
+      short_prep_minutes: r.ShortPrepMinutes || 10
+    }));
+    sendJsonResponse(res, 200, {
+      ok: true,
+      brand_name: config.brandName || '跨店点单',
+      default_source_store_id: defaultSrc,
+      merchants: merchants
+    });
+    return;
+  }
+
+  if (p === '/api/frontdesk/order' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+      return;
+    }
+
+    const defaultSrc = (config.sourceStoreNames && Object.keys(config.sourceStoreNames)[0]) || 'store_front_01';
+    const sourceStoreId = String(body.source_store_id || defaultSrc).trim() || defaultSrc;
+    const targetStoreId = String(body.target_store_id || '').trim();
+    if (!targetStoreId || !/^[a-zA-Z0-9_-]+$/.test(targetStoreId)) {
+      sendJsonResponse(res, 400, { ok: false, error: '缺少或无效的 target_store_id' });
+      return;
+    }
+
+    const rawItems = body.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      sendJsonResponse(res, 400, { ok: false, error: 'items 必须为非空菜品数组' });
+      return;
+    }
+
+    const items = [];
+    let totalFen = 0;
+    for (const it of rawItems) {
+      const name = String((it && it.name) || '').trim();
+      if (!name) continue;
+      const qty = Math.max(1, parseInt(it.amount, 10) || 1);
+      let unitFen = 0;
+      if (it.unit_price_fen !== undefined && it.unit_price_fen !== null && it.unit_price_fen !== '') {
+        unitFen = Math.max(0, Math.round(Number(it.unit_price_fen)));
+      } else if (it.unit_price_yuan !== undefined && it.unit_price_yuan !== null && it.unit_price_yuan !== '') {
+        unitFen = Math.max(0, Math.round(Number(it.unit_price_yuan) * 100));
+      }
+      if (!Number.isFinite(unitFen)) unitFen = 0;
+      totalFen += unitFen * qty;
+      items.push({
+        goods_id: String((it && it.goods_id) || ''),
+        name: name,
+        amount: qty,
+        unit_price_fen: unitFen
+      });
+    }
+
+    if (items.length === 0) {
+      sendJsonResponse(res, 400, { ok: false, error: '至少需要一道有效菜品' });
+      return;
+    }
+
+    const matchedRule = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+    const bj = beijingDateFromMs(Date.now());
+    const pad = (n) => (n < 10 ? '0' + n : '' + n);
+    const autoSn = `WEB${bj.getUTCFullYear()}${pad(bj.getUTCMonth() + 1)}${pad(bj.getUTCDate())}${pad(bj.getUTCHours())}${pad(bj.getUTCMinutes())}${pad(bj.getUTCSeconds())}${crypto.randomInt(1000, 9999)}`;
+    const orderSn = String(body.order_sn || autoSn).trim();
+    const prepMin = (body.estimated_prep_minutes !== undefined && Number(body.estimated_prep_minutes) >= 0)
+      ? Math.round(Number(body.estimated_prep_minutes))
+      : (matchedRule ? (matchedRule.DefaultPrepMinutes || 15) : 15);
+
+    const payload = {
+      order_sn: orderSn,
+      source_store_id: sourceStoreId,
+      target_store_id: targetStoreId,
+      merchant_name: String(body.merchant_name || (matchedRule ? matchedRule.MerchantName : targetStoreId)).trim(),
+      computer_name: String(body.computer_name || '吧台').trim() || '吧台',
+      items: items,
+      total_amount_fen: totalFen,
+      estimated_prep_minutes: prepMin,
+      remark: String(body.remark || '').trim()
+    };
+
+    const result = submitOrderFromFrontdesk(sourceStoreId, payload, { targetStoreId: targetStoreId });
+    if (!result.ok) {
+      sendJsonResponse(res, 400, { ok: false, error: result.message });
+      return;
+    }
+    sendJsonResponse(res, 200, {
+      ok: true,
+      order_sn: result.order.order_sn,
+      status: result.status,
+      delivered_count: result.delivered_count,
+      message: result.message,
+      order: result.order
+    });
+    return;
+  }
+
+  sendJsonResponse(res, 404, { ok: false, error: '未知前台接口' });
+}
+
 /** 处理 HTTP 请求 */
 function handleHttpRequest(req, res) {
   let reqUrl;
@@ -1948,8 +2142,23 @@ function handleHttpRequest(req, res) {
     return;
   }
 
+  if (reqUrl.pathname.startsWith('/api/frontdesk/')) {
+    handleFrontdeskApi(req, res, reqUrl).catch((err) => {
+      log('ERROR', `前台接口未捕获异常: ${err.message}`);
+      if (!res.headersSent) {
+        sendJsonResponse(res, 500, { ok: false, error: '服务器内部错误' });
+      }
+    });
+    return;
+  }
+
   if (reqUrl.pathname === '/admin') {
     serveHtml(res, ADMIN_HTML_PATH, 'admin.html not found');
+    return;
+  }
+
+  if (reqUrl.pathname === '/desk') {
+    serveHtml(res, DESK_HTML_PATH, 'desk.html not found');
     return;
   }
 
@@ -2057,7 +2266,19 @@ if (config.wsPort > 0) {
   const wsServer = http.createServer(handleHttpRequest);
   wsServer.on('upgrade', handleUpgrade);
   wsServer.listen(config.wsPort, config.host, () => {
-    log('INFO', `WS 服务已启动: ws://${config.host}:${config.wsPort}/ws  老板后台: /admin  商户页: /merchant  健康检查: /health`);
+    const base = `http://127.0.0.1:${config.wsPort}`;
+    log('INFO', `WS 服务已启动: ws://${config.host}:${config.wsPort}/ws  老板后台: /admin  前台点单台: /desk  商户页: /merchant  健康检查: /health`);
+    if (autoInitNotice) {
+      console.log('==============================================================');
+      console.log('首次启动已自动生成随机密钥并写入: ' + autoInitNotice.path);
+      console.log('  总控管理密钥 (adminToken): ' + autoInitNotice.adminToken);
+      console.log('  前台接入密钥 (authToken) : ' + autoInitNotice.authToken);
+      console.log('快速体验入口:');
+      console.log('  老板总控后台: ' + base + '/admin');
+      console.log('  前台点单台  : ' + base + '/desk');
+      console.log('  示例商户页  : ' + base + '/merchant?store_id=merchant_demo');
+      console.log('==============================================================');
+    }
   });
   servers.push(wsServer);
 }

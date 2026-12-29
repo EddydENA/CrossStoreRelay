@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
+using System.Text;
 using CrossStoreRelay.Client.Core;
+using CrossStoreRelay.Client.DataSources;
 using CrossStoreRelay.Client.Models;
 
 namespace CrossStoreRelay.Client.UI
@@ -29,6 +31,7 @@ namespace CrossStoreRelay.Client.UI
         private TextBox _txtWebLogDir;
         private TextBox _txtWebLogPattern;
         private NumericUpDown _numTimeoutSec;
+        private CheckBox _chkEnableTcp9100;
 
         private CheckBox _chkEnableAudio;
         private NumericUpDown _numRepeatSec;
@@ -117,16 +120,16 @@ namespace CrossStoreRelay.Client.UI
             this.Controls.Add(grpConn);
             y += grpConn.Height + 12;
 
-            // 分组二：日志与采集（仅网吧前台显示）
+            // 分组二：订单采集（仅前台显示）
             if (!_isMerchant)
             {
                 GroupBox grpLog = new GroupBox();
-                grpLog.Text = "二、熊猫点餐日志";
+                grpLog.Text = "二、订单采集（本地日志 / 9100 虚拟打印机）";
                 grpLog.Location = new Point(14, y);
-                grpLog.Size = new Size(536, 124);
+                grpLog.Size = new Size(536, 160);
 
                 _chkEnableWebLog = new CheckBox();
-                _chkEnableWebLog.Text = "启用熊猫点餐日志监听";
+                _chkEnableWebLog.Text = "启用本地点餐日志监听";
                 _chkEnableWebLog.AutoSize = true;
                 _chkEnableWebLog.Location = new Point(14, 24);
                 grpLog.Controls.Add(_chkEnableWebLog);
@@ -151,6 +154,19 @@ namespace CrossStoreRelay.Client.UI
                 _numTimeoutSec.Minimum = 10;
                 _numTimeoutSec.Maximum = 3600;
                 grpLog.Controls.Add(_numTimeoutSec);
+
+                _chkEnableTcp9100 = new CheckBox();
+                _chkEnableTcp9100.Text = "启用 9100 虚拟打印机监听（通用收银软件）";
+                _chkEnableTcp9100.AutoSize = true;
+                _chkEnableTcp9100.Location = new Point(14, 126);
+                grpLog.Controls.Add(_chkEnableTcp9100);
+
+                Button btnInspect9100 = new Button();
+                btnInspect9100.Text = "查看 9100 原始小票";
+                btnInspect9100.Size = new Size(140, 26);
+                btnInspect9100.Location = new Point(377, 122);
+                btnInspect9100.Click += OnInspect9100Click;
+                grpLog.Controls.Add(btnInspect9100);
 
                 this.Controls.Add(grpLog);
                 y += grpLog.Height + 12;
@@ -351,6 +367,7 @@ namespace CrossStoreRelay.Client.UI
                     : _sourceConfig.DataSources.PandaWebLogPattern;
                 int timeout = _sourceConfig.OrderTimeoutSeconds;
                 _numTimeoutSec.Value = (timeout >= 10 && timeout <= 3600) ? timeout : 180;
+                _chkEnableTcp9100.Checked = _sourceConfig.DataSources.EnableTcpPrintListener;
             }
 
             _chkEnableAudio.Checked = _sourceConfig.EnableAudio;
@@ -381,6 +398,95 @@ namespace CrossStoreRelay.Client.UI
                 _chkAutoAcceptSchedule.Checked = _sourceConfig.AutoAcceptUseSchedule;
                 _txtAutoStart.Text = string.IsNullOrEmpty(_sourceConfig.AutoAcceptStartTime) ? "10:00" : _sourceConfig.AutoAcceptStartTime;
                 _txtAutoEnd.Text = string.IsNullOrEmpty(_sourceConfig.AutoAcceptEndTime) ? "22:00" : _sourceConfig.AutoAcceptEndTime;
+            }
+        }
+
+        private void OnInspect9100Click(object sender, EventArgs e)
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "9100 虚拟打印机原始小票调试预览";
+                dlg.Size = new Size(660, 480);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular);
+
+                Label tip = new Label();
+                tip.Text = "以下显示最近收到的 10 条 9100 原始小票文本及解析结果（请将收银机虚拟打印机指向 127.0.0.1:9100 Raw）：";
+                tip.AutoSize = true;
+                tip.Location = new Point(12, 12);
+                dlg.Controls.Add(tip);
+
+                TextBox txt = new TextBox();
+                txt.Multiline = true;
+                txt.ReadOnly = true;
+                txt.ScrollBars = ScrollBars.Both;
+                txt.WordWrap = false;
+                txt.Font = new Font("Consolas", 9.0f, FontStyle.Regular);
+                txt.Location = new Point(12, 36);
+                txt.Size = new Size(620, 354);
+                txt.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+                dlg.Controls.Add(txt);
+
+                Action refreshAction = delegate()
+                {
+                    List<CapturedTicketRecord> list = TcpPrintListener.GetRecentTickets();
+                    if (list.Count == 0)
+                    {
+                        txt.Text = "暂未捕获到任何 9100 小票数据。\r\n可点击下方「发送测试小票到 9100」验证本机监听是否正常。";
+                        return;
+                    }
+                    StringBuilder sb = new StringBuilder();
+                    foreach (CapturedTicketRecord rec in list)
+                    {
+                        sb.AppendLine("============================================================");
+                        sb.AppendLine("时间：" + rec.ReceivedAtText + "  |  解析：" + (rec.ParsedOk ? "成功" : "未识别菜品"));
+                        sb.AppendLine("摘要：" + rec.ParsedSummary);
+                        sb.AppendLine("---- 原始文本 ----");
+                        sb.AppendLine(rec.RawText);
+                    }
+                    txt.Text = sb.ToString();
+                };
+
+                Button btnSendTest = new Button();
+                btnSendTest.Text = "发送测试小票到 9100";
+                btnSendTest.Size = new Size(165, 32);
+                btnSendTest.Location = new Point(12, 400);
+                btnSendTest.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+                btnSendTest.Click += delegate(object s, EventArgs ev)
+                {
+                    string err;
+                    string h = _sourceConfig.DataSources.TcpPrintHost;
+                    int p = _sourceConfig.DataSources.TcpPrintPort;
+                    if (TcpPrintListener.SendTestTicket(h, p, out err))
+                    {
+                        System.Threading.Thread.Sleep(250);
+                        refreshAction();
+                    }
+                    else
+                    {
+                        MessageBox.Show(err, "发送测试小票失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                };
+                dlg.Controls.Add(btnSendTest);
+
+                Button btnRefresh = new Button();
+                btnRefresh.Text = "刷新";
+                btnRefresh.Size = new Size(80, 32);
+                btnRefresh.Location = new Point(185, 400);
+                btnRefresh.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+                btnRefresh.Click += delegate(object s, EventArgs ev) { refreshAction(); };
+                dlg.Controls.Add(btnRefresh);
+
+                Button btnClose = new Button();
+                btnClose.Text = "关闭";
+                btnClose.Size = new Size(80, 32);
+                btnClose.Location = new Point(552, 400);
+                btnClose.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+                btnClose.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(btnClose);
+
+                refreshAction();
+                dlg.ShowDialog(this);
             }
         }
 
@@ -432,6 +538,7 @@ namespace CrossStoreRelay.Client.UI
                     ? "web-{date}.log"
                     : _txtWebLogPattern.Text.Trim();
                 _sourceConfig.OrderTimeoutSeconds = (int)_numTimeoutSec.Value;
+                _sourceConfig.DataSources.EnableTcpPrintListener = _chkEnableTcp9100.Checked;
             }
 
             _sourceConfig.EnableAudio = _chkEnableAudio.Checked;
