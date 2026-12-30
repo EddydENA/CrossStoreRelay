@@ -490,6 +490,9 @@ function formatCommissionLabel(type, rate, perOrderYuan) {
 /** 解析老板端可选的试算抽成参数 */
 function parseOverrideCommissionSpec(searchParams) {
   const rawType = (searchParams.get('commission_type') || '').trim().toLowerCase();
+  if (rawType === 'cost_price') {
+    return { type: 'cost_price', rate: 0, perOrderYuan: 0 };
+  }
   if (rawType === 'per_order') {
     const yuan = parseNonNegativeYuan(searchParams.get('commission_per_order'));
     if (yuan === null) return null;
@@ -661,18 +664,20 @@ function loadRules() {
   return createDefaultRules();
 }
 
-/** 原子写入并强制 fsync 落盘，防止断电导致 rules.json 损坏 */
+/** 原子写入并强制 fsync 落盘 + 锁定 0600 权限，防止断电损坏或敏感密钥文件权限退化为 644 */
 function writeAtomicFsync(filePath, content) {
   const tmpPath = filePath + '.tmp';
   const buf = Buffer.from(content, 'utf8');
-  const fd = fs.openSync(tmpPath, 'w');
+  const fd = fs.openSync(tmpPath, 'w', 0o600);
   try {
     fs.writeSync(fd, buf, 0, buf.length);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
+  try { fs.chmodSync(tmpPath, 0o600); } catch (err) {}
   fs.renameSync(tmpPath, filePath);
+  try { fs.chmodSync(filePath, 0o600); } catch (err) {}
 }
 
 function saveRules(rules) {
@@ -4405,6 +4410,17 @@ const heartbeatTimer = setInterval(() => {
     if (now - session.lastSeen > timeout) {
       log('WARN', `心跳超时清理连接: ${session.id} store=${session.storeId} role=${session.role}`);
       closeClient(session, 1001, 'Heartbeat timeout');
+      continue;
+    }
+    // 主动下发 RFC 6455 协议层 Ping 帧（0x9），避免浏览器后台标签页 JS 节流导致每 3 分钟假掉线
+    if (session.authenticated && !session.closed && session.socket && !session.socket.destroyed) {
+      const lastPing = session.lastPingSentAt || 0;
+      if (now - lastPing >= 20000) {
+        session.lastPingSentAt = now;
+        try {
+          session.socket.write(encodeWsFrame(0x9, Buffer.alloc(0)));
+        } catch (err) {}
+      }
     }
   }
   for (const [tk, info] of Array.from(downloadTickets.entries())) {

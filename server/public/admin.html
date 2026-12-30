@@ -1285,7 +1285,9 @@
         if (m) p.set('merchant', m);
         if (st) p.set('status', st);
         if (q) p.set('q', q);
-        if (cType && cVal !== '') {
+        if (cType === 'cost_price') {
+          p.set('commission_type', 'cost_price');
+        } else if (cType && cVal !== '') {
           p.set('commission_type', cType);
           if (cType === 'per_order') p.set('commission_per_order', cVal);
           else p.set('commission_rate', cVal);
@@ -1310,7 +1312,9 @@
           var cType = document.getElementById('fltCommissionType').value;
           var cVal = document.getElementById('fltCommissionVal').value.trim();
           var rateLabel = '按商户规则';
-          if (cType && cVal !== '') {
+          if (cType === 'cost_price') {
+            rateLabel = '按供货底价差额';
+          } else if (cType && cVal !== '') {
             rateLabel = cType === 'per_order' ? ('¥' + Number(cVal).toFixed(2) + '/单') : (cVal + '%');
           } else if (stl.by_merchant && stl.by_merchant.length === 1) {
             rateLabel = stl.by_merchant[0].commission_label || (stl.by_merchant[0].commission_rate + '%');
@@ -1542,15 +1546,8 @@
           return;
         }
         var cType = document.getElementById('fltCommissionType').value;
-        if (cType !== 'percent' && cType !== 'per_order') {
-          alert('请先选择抽成方式（按百分比 或 按每单固定金额）');
-          return;
-        }
-        var raw = document.getElementById('fltCommissionVal').value.trim();
-        var num = Number(raw);
-        var maxVal = cType === 'per_order' ? 9999 : 100;
-        if (raw === '' || !Number.isFinite(num) || num < 0 || num > maxVal) {
-          alert('请输入 0 ~ ' + maxVal + ' 之间的合法数值');
+        if (cType !== 'percent' && cType !== 'per_order' && cType !== 'cost_price') {
+          alert('请先选择抽成方式（按百分比、按每单固定金额 或 按供货底价差额）');
           return;
         }
         var target = rulesState.find(function (r) { return r.TargetStoreId === sid; });
@@ -1558,10 +1555,20 @@
           alert('未找到该商户规则，请先刷新「合作商户与菜品规则」页签');
           return;
         }
-        var clean = Math.round(num * 100) / 100;
+        var clean = 0;
+        if (cType !== 'cost_price') {
+          var raw = document.getElementById('fltCommissionVal').value.trim();
+          var num = Number(raw);
+          var maxVal = cType === 'per_order' ? 9999 : 100;
+          if (raw === '' || !Number.isFinite(num) || num < 0 || num > maxVal) {
+            alert('请输入 0 ~ ' + maxVal + ' 之间的合法数值');
+            return;
+          }
+          clean = Math.round(num * 100) / 100;
+          if (cType === 'per_order') target.CommissionPerOrderYuan = clean;
+          else target.CommissionRate = clean;
+        }
         target.CommissionType = cType;
-        if (cType === 'per_order') target.CommissionPerOrderYuan = clean;
-        else target.CommissionRate = clean;
 
         apiFetch('/api/admin/rules', {
           method: 'POST',
@@ -1571,7 +1578,9 @@
           rulesState = data.merchant_routes || rulesState;
           renderRules();
           loadOrders(true);
-          var label = cType === 'per_order' ? ('按每单固定 ¥' + clean.toFixed(2) + '/单') : ('按百分比 ' + clean + '%');
+          var label = cType === 'per_order'
+            ? ('按每单固定 ¥' + clean.toFixed(2) + '/单')
+            : (cType === 'cost_price' ? '按供货底价差额结算' : ('按百分比 ' + clean + '%'));
           toast('已保存「' + target.MerchantName + '」抽成方式：' + label);
         }).catch(function (err) {
           alert('保存抽成设置失败：' + err.message);
@@ -1622,7 +1631,9 @@
           status: document.getElementById('fltStatus').value || '',
           q: document.getElementById('fltQuery').value.trim()
         };
-        if (cType && cVal !== '') {
+        if (cType === 'cost_price') {
+          fields.commission_type = 'cost_price';
+        } else if (cType && cVal !== '') {
           fields.commission_type = cType;
           if (cType === 'per_order') fields.commission_per_order = cVal;
           else fields.commission_rate = cVal;

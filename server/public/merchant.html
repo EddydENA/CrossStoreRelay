@@ -1433,6 +1433,20 @@
         ws.onclose = function () {
           if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
           if (repeatTimer) { clearInterval(repeatTimer); repeatTimer = null; }
+          // 清理断线时挂起的提交中操作，防止重连后按钮永久卡在「提交中...」
+          var pChanged = false;
+          for (var mid in pendingActions) {
+            if (!Object.prototype.hasOwnProperty.call(pendingActions, mid)) continue;
+            var pInfo = pendingActions[mid];
+            if (pInfo && pInfo.timer) clearTimeout(pInfo.timer);
+            if (pInfo && orders[pInfo.sn]) {
+              delete orders[pInfo.sn].__pendingAction;
+              delete orders[pInfo.sn].__pendingReady;
+              pChanged = true;
+            }
+          }
+          pendingActions = {};
+          if (pChanged) renderOrders();
           btnConnect.disabled = false;
           btnDisconnect.disabled = true;
           if (!manualDisconnect && tokenInput.value.trim()) {
