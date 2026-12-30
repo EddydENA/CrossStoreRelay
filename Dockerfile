@@ -9,7 +9,11 @@ WORKDIR /app
 
 COPY server/package.json ./
 COPY server/server.js ./
+COPY server/wav_synth.js ./
+COPY server/daily_report.js ./
+COPY server/ai_assistant.js ./
 COPY server/xlsx_export.js ./
+COPY server/feishu_bot.py ./
 COPY server/config.example.json ./
 COPY server/public ./public
 

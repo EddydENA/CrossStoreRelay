@@ -28,6 +28,10 @@ namespace CrossStoreRelay.Client.DataSources
         private readonly object _dedupLock = new object();
         private readonly Dictionary<string, long> _recentCalls = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _seenOrderSns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Queue<string> _seenOrderQueue = new Queue<string>();
+        private const int MaxSeenOrderCache = 10000;
+        private const int TrimKeepOrderCache = 5000;
+        private const int MaxRecentCallsCache = 2000;
 
         private LogTailWatcher _watcher;
 
@@ -111,6 +115,16 @@ namespace CrossStoreRelay.Client.DataSources
                     }
                 }
                 _recentCalls[dedupKey] = call.CreatedAt;
+                if (_recentCalls.Count > MaxRecentCallsCache)
+                {
+                    long cutoff = call.CreatedAt - 600;
+                    List<string> stale = new List<string>();
+                    foreach (KeyValuePair<string, long> kv in _recentCalls)
+                    {
+                        if (kv.Value < cutoff) stale.Add(kv.Key);
+                    }
+                    foreach (string k in stale) _recentCalls.Remove(k);
+                }
             }
 
             call.SourceName = Name;
@@ -133,6 +147,15 @@ namespace CrossStoreRelay.Client.DataSources
                     if (!_seenOrderSns.Contains(order.OrderSn))
                     {
                         _seenOrderSns.Add(order.OrderSn);
+                        _seenOrderQueue.Enqueue(order.OrderSn);
+                        if (_seenOrderQueue.Count > MaxSeenOrderCache)
+                        {
+                            while (_seenOrderQueue.Count > TrimKeepOrderCache)
+                            {
+                                string oldest = _seenOrderQueue.Dequeue();
+                                _seenOrderSns.Remove(oldest);
+                            }
+                        }
                         isNew = true;
                     }
                 }
@@ -313,9 +336,11 @@ namespace CrossStoreRelay.Client.DataSources
                 DateTime parsed;
                 if (DateTime.TryParseExact(t, "HH:mm:ss", null, System.Globalization.DateTimeStyles.None, out parsed))
                 {
-                    DateTime today = DateTime.Today.AddHours(parsed.Hour).AddMinutes(parsed.Minute).AddSeconds(parsed.Second);
+                    // 强制按北京时间（UTC+8）换算，彻底脱离收银机本地时区设置
+                    DateTime bjDateTime = JsonHelper.BeijingNow().Date.AddHours(parsed.Hour).AddMinutes(parsed.Minute).AddSeconds(parsed.Second);
+                    DateTime utcTime = DateTime.SpecifyKind(bjDateTime.AddHours(-8), DateTimeKind.Utc);
                     DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-                    return (long)(today.ToUniversalTime() - epoch).TotalSeconds;
+                    return (long)(utcTime - epoch).TotalSeconds;
                 }
             }
             return JsonHelper.UnixNow();

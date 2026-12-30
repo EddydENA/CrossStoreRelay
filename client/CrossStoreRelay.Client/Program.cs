@@ -53,6 +53,7 @@ namespace CrossStoreRelay.Client
                 ordering.SetConfigFilePath(configPath);
                 MockOrderSource mockSource = config.DataSources.EnableMockSource ? new MockOrderSource() : null;
                 PandaWebLogOrderSource webLogSource = null;
+                TcpPrintListener tcpListener = null;
 
                 if (!isMerchant)
                 {
@@ -76,12 +77,20 @@ namespace CrossStoreRelay.Client
                         ordering.RegisterSource(transferSource);
                     }
 
+                    // 始终实例化 TcpPrintListener 以便在【系统设置】中随时热开启/热关闭 9100 监听
+                    tcpListener = new TcpPrintListener(
+                        config.DataSources.TcpPrintHost,
+                        config.DataSources.TcpPrintPort,
+                        config.DataSources.TcpPrintForwardHost,
+                        config.DataSources.TcpPrintForwardPort);
+                    ordering.SetTcpPrintListener(tcpListener);
                     if (config.DataSources.EnableTcpPrintListener)
                     {
-                        TcpPrintListener tcpListener = new TcpPrintListener(
-                            config.DataSources.TcpPrintHost,
-                            config.DataSources.TcpPrintPort);
                         ordering.RegisterSource(tcpListener);
+                    }
+                    else
+                    {
+                        tcpListener.OrderCaptured += ordering.SubmitExternalCapturedOrder;
                     }
 
                     if (mockSource != null)
@@ -111,6 +120,7 @@ namespace CrossStoreRelay.Client
                 using (TrayManager tray = new TrayManager(roleTitle + " [" + config.StoreId + "]", appIcon))
                 using (ConfigHotReloader hotReloader = new ConfigHotReloader(configPath))
                 {
+                    ordering.SetHotReloader(hotReloader);
                     hotReloader.ConfigReloaded += delegate(AppConfig newCfg)
                     {
                         ordering.ApplyConfigUpdate(newCfg);

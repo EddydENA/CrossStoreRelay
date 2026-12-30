@@ -280,6 +280,8 @@ namespace CrossStoreRelay.Client.Core
                             parsed.type == "order_status_update" ||
                             parsed.type == "order_cancel" ||
                             parsed.type == "order_ready" ||
+                            parsed.type == "order_refund_confirm" ||
+                            parsed.type == "merchant_pause_update" ||
                             parsed.type == "call_alert");
 
                         if (needsAck)
@@ -347,6 +349,8 @@ namespace CrossStoreRelay.Client.Core
                    type == "order_status_ack" ||
                    type == "order_cancel_ack" ||
                    type == "order_ready_ack" ||
+                   type == "order_refund_ack" ||
+                   type == "merchant_pause_ack" ||
                    type == "call_ack";
         }
 

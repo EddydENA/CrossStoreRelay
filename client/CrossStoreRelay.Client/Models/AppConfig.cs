@@ -73,6 +73,8 @@ namespace CrossStoreRelay.Client.Models
         public bool EnableTcpPrintListener { get; set; }
         public string TcpPrintHost { get; set; }
         public int TcpPrintPort { get; set; }
+        public string TcpPrintForwardHost { get; set; }
+        public int TcpPrintForwardPort { get; set; }
 
         public bool EnableMockSource { get; set; }
 
@@ -93,8 +95,10 @@ namespace CrossStoreRelay.Client.Models
             EnableTcpPrintListener = true;
             TcpPrintHost = "127.0.0.1";
             TcpPrintPort = 9100;
+            TcpPrintForwardHost = "";
+            TcpPrintForwardPort = 0;
 
-            EnableMockSource = true;
+            EnableMockSource = false;
         }
     }
 
@@ -110,6 +114,7 @@ namespace CrossStoreRelay.Client.Models
         public List<string> MatchKeywords { get; set; }
         public List<string> ExcludeKeywords { get; set; }
         public List<string> DisabledItems { get; set; }
+        public List<string> AllowedSourceStores { get; set; }
         public int DefaultPrepMinutes { get; set; }
         public int ShortPrepMinutes { get; set; }
         public List<string> ShortPrepKeywords { get; set; }
@@ -123,6 +128,7 @@ namespace CrossStoreRelay.Client.Models
             MatchKeywords = new List<string>();
             ExcludeKeywords = new List<string>();
             DisabledItems = new List<string>();
+            AllowedSourceStores = new List<string>();
             DefaultPrepMinutes = 15;
             ShortPrepMinutes = 10;
             ShortPrepKeywords = new List<string>();
@@ -305,6 +311,8 @@ namespace CrossStoreRelay.Client.Models
                 if (r.MatchCategories == null) r.MatchCategories = new List<string>();
                 if (r.MatchKeywords == null) r.MatchKeywords = new List<string>();
                 if (r.ExcludeKeywords == null) r.ExcludeKeywords = new List<string>();
+                if (r.DisabledItems == null) r.DisabledItems = new List<string>();
+                if (r.AllowedSourceStores == null) r.AllowedSourceStores = new List<string>();
                 if (r.ShortPrepKeywords == null) r.ShortPrepKeywords = new List<string>();
                 if (r.DefaultPrepMinutes < 0) r.DefaultPrepMinutes = 0;
                 if (r.ShortPrepMinutes < 0) r.ShortPrepMinutes = 0;

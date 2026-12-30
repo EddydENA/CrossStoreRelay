@@ -364,6 +364,7 @@
             <option value="">按各商户已存规则</option>
             <option value="percent">按百分比 (%)</option>
             <option value="per_order">按每单固定 (元/单)</option>
+            <option value="cost_price">按供货底价差额</option>
           </select>
           <input type="number" id="fltCommissionVal" min="0" max="9999" step="0.1" placeholder="输入数值" style="width:105px;" disabled />
           <span id="fltCommissionUnit" style="font-size:13px;color:#1e3a8a;min-width:34px;"></span>
@@ -407,16 +408,24 @@
               <th>抽成标准</th>
               <th>网吧抽成(元)</th>
               <th>抽成后应结(元)</th>
+              <th>结清状态</th>
             </tr>
           </thead>
           <tbody id="stlMerchantBody">
-            <tr><td colspan="7" style="text-align:center;color:#64748b;">暂无已接单结算数据</td></tr>
+            <tr><td colspan="8" style="text-align:center;color:#64748b;">暂无已接单结算数据</td></tr>
           </tbody>
         </table>
       </div>
 
       <div class="panel">
-        <div class="filter-summary" id="orderSummary">暂无数据</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="filter-summary" id="orderSummary" style="margin-bottom:0;flex:1;">暂无数据</div>
+          <div style="display:flex;gap:6px;align-items:center;font-size:12px;color:#475569;">
+            <span id="ordPageInfo">第 1 页</span>
+            <button type="button" class="btn btn-gray btn-sm" id="btnOrdPrev">上一页</button>
+            <button type="button" class="btn btn-gray btn-sm" id="btnOrdNext">下一页</button>
+          </div>
+        </div>
         <table>
           <thead>
             <tr>
@@ -428,11 +437,12 @@
               <th>预计出餐</th>
               <th>金额(元)</th>
               <th>状态</th>
-              <th>备注 / 拒单或取消原因</th>
+              <th>备注 / 拒单 / 退款</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody id="ordersTableBody">
-            <tr><td colspan="9" style="text-align:center;color:#64748b;">点击查询加载订单记录</td></tr>
+            <tr><td colspan="10" style="text-align:center;color:#64748b;">点击查询加载订单记录</td></tr>
           </tbody>
         </table>
       </div>
@@ -566,6 +576,15 @@
         <textarea id="rmKeywords" placeholder="例如：小酥肉, 鸡块单人餐"></textarea>
       </div>
       <div class="form-row">
+        <label>标准菜品与价格库（可选，每行一道：<code>菜名 零售价</code> 或 <code>菜名 零售价 供货底价</code>）</label>
+        <textarea id="rmMenuItems" rows="4" placeholder="例如：&#10;生椰拿铁 18 14&#10;招牌鸡排饭 22 18&#10;黄金薯条 8 6"></textarea>
+        <div style="font-size:11px;color:#64748b;margin-top:2px;">配置后，/desk 前台点单台点击菜品自动带出单价，/menu 顾客扫码桌贴菜单自动展示；菜名会自动并入匹配关键词。</div>
+      </div>
+      <div class="form-row">
+        <label>限定可用前台门店 ID（可选，逗号分隔；留空表示所有前台门店均可见）</label>
+        <input type="text" id="rmAllowedStores" placeholder="例如：store_front_01, store_front_02" />
+      </div>
+      <div class="form-row">
         <label>排除关键词（命中则屏蔽，逗号或换行分隔）</label>
         <textarea id="rmExcludes" placeholder="例如：免费, 纸巾, 泡面"></textarea>
       </div>
@@ -589,6 +608,7 @@
           <select id="rmCommissionType" style="width:100%;">
             <option value="percent">按百分比抽成 (%)</option>
             <option value="per_order">按每单固定金额 (元/单)</option>
+            <option value="cost_price">按供货底价差额结算</option>
           </select>
         </div>
         <div class="form-row">
@@ -631,6 +651,14 @@
           <label id="rmDailyPushTargetLabel">推送目标（Token / UID / Webhook）</label>
           <input type="text" id="rmDailyPushTarget" placeholder="留空不推送" />
         </div>
+      </div>
+      <div class="form-row">
+        <label>实时微信新单 / 紧急停单推送（复用上方商户推送通道，防手机锁屏漏单）</label>
+        <select id="rmRealtimePushMode" style="width:100%;">
+          <option value="offline">仅商户离线时自动推送（推荐）</option>
+          <option value="always">每笔新单与紧急停单均推送</option>
+          <option value="off">关闭实时推送（仅发每日对账单）</option>
+        </select>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button class="btn btn-gray" id="btnRuleCancel">取消</button>
@@ -751,6 +779,48 @@
       var editingIndex = -1;
       var overviewTimer = null;
       var lastOrderData = null;
+      var ordOffset = 0;
+      var ORD_PAGE_SIZE = 300;
+      var ordTotalMatched = 0;
+
+      function escJsAttr(s) {
+        return esc(String(s === null || s === undefined ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+      }
+
+      function formatMenuItemsText(arr) {
+        if (!Array.isArray(arr) || arr.length === 0) return '';
+        return arr.map(function (m) {
+          var p = (Number(m.price_fen || 0) / 100).toFixed(2).replace(/\.00$/, '');
+          var c = Number(m.cost_fen || 0) > 0 ? (' ' + (Number(m.cost_fen) / 100).toFixed(2).replace(/\.00$/, '')) : '';
+          return (m.name || '') + ' ' + p + c;
+        }).join('\n');
+      }
+
+      function parseMenuItemsText(txt) {
+        var lines = String(txt || '').split(/\r?\n/);
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < lines.length; i++) {
+          var ln = lines[i].trim();
+          if (!ln) continue;
+          var parts = ln.split(/[\s,，\t]+/).filter(Boolean);
+          if (parts.length < 2) continue;
+          var name = parts[0].trim();
+          var priceYuan = Number(parts[1]);
+          var costYuan = parts.length >= 3 ? Number(parts[2]) : 0;
+          if (!name || !Number.isFinite(priceYuan) || priceYuan < 0) continue;
+          if (!Number.isFinite(costYuan) || costYuan < 0) costYuan = 0;
+          var key = name.toLowerCase();
+          if (seen[key]) continue;
+          seen[key] = true;
+          out.push({
+            name: name,
+            price_fen: Math.round(priceYuan * 100),
+            cost_fen: Math.round(costYuan * 100)
+          });
+        }
+        return out;
+      }
 
       // 统一按北京时间（UTC+8）计算和显示，彻底脱离电脑本地时区
       var BJ_OFFSET_MS = 8 * 3600 * 1000;
@@ -914,7 +984,9 @@
           html += '<div class="rule-card-head">';
           html += '<div><b style="font-size:15px;">' + esc(r.MerchantName) + '</b> <span class="badge badge-merchant">' + esc(r.TargetStoreId) + '</span></div>';
           html += '<div style="display:flex;gap:6px;flex-wrap:wrap;">';
-          html += '<button class="btn btn-gray btn-sm" onclick="window.__copyMerchantLink(\'' + esc(link) + '\')">复制接单链接</button>';
+          html += '<button class="btn btn-gray btn-sm" onclick="window.__copyMerchantLink(\'' + escJsAttr(link) + '\')">复制接单链接</button>';
+          var qrLink = location.origin + '/menu?store=' + encodeURIComponent((r.AllowedSourceStores && r.AllowedSourceStores[0]) || 'store_front_01') + '&seat=A01';
+          html += '<button class="btn btn-gray btn-sm" onclick="window.__copyQrLink(\'' + escJsAttr(qrLink) + '\')">桌贴扫码链接</button>';
           if (r.MerchantToken) {
             html += '<button class="btn btn-green btn-sm" onclick="window.__copyMerchantToken(' + i + ')">复制商户密钥</button>';
           }
@@ -946,14 +1018,23 @@
           html += '<b>出餐时长：</b>默认 ' + esc(r.DefaultPrepMinutes) + ' 分钟 / 短时 ' + esc(r.ShortPrepMinutes) + ' 分钟（' + esc((r.ShortPrepKeywords || []).join('、') || '无') + '）<br/>';
           var commText = r.CommissionType === 'per_order'
             ? ('按每单固定 ¥' + Number(r.CommissionPerOrderYuan || 0).toFixed(2) + '/单')
-            : ('按百分比 ' + (r.CommissionRate || 0) + '%');
+            : (r.CommissionType === 'cost_price'
+              ? '按供货底价差额结算'
+              : ('按百分比 ' + (r.CommissionRate || 0) + '%'));
           html += '<b>月结抽成方式：</b><span style="color:#1d4ed8;font-weight:bold;">' + esc(commText) + '</span><br/>';
+          if (Array.isArray(r.MenuItems) && r.MenuItems.length > 0) {
+            html += '<b>标准价格菜单：</b>已录入 ' + r.MenuItems.length + ' 道菜品（支持 /desk 带价与 /menu 扫码点单）<br/>';
+          }
+          if (Array.isArray(r.AllowedSourceStores) && r.AllowedSourceStores.length > 0) {
+            html += '<b>限定前台门店：</b>' + esc(r.AllowedSourceStores.join(', ')) + '<br/>';
+          }
           html += '<b>约定配送方式：</b><span>' + esc(r.DeliveryMethod || '商户配送') + '</span><br/>';
           var tokMask = r.MerchantToken ? (esc(String(r.MerchantToken).slice(0, 8)) + '****') : '未单独配置';
           html += '<b>专属接入密钥：</b><code>' + tokMask + '</code><br/>';
           var pushMap = { pushplus: '微信直达(PushPlus)', wxpusher: '微信(WxPusher)', webhook: '群 Webhook' };
-          var pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) + '（已配置）' : '未开启';
-          html += '<b>每日对账推送：</b><span>' + esc(pushText) + '</span>';
+          var rtMap = { offline: '离线实时推', always: '每单实时推', off: '仅发日报' };
+          var pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) + '（' + (rtMap[r.RealtimePushMode || 'offline'] || '离线实时推') + '）' : '未开启';
+          html += '<b>每日对账/实时推送：</b><span>' + esc(pushText) + '</span>';
           html += '</div></div>';
         }
         box.innerHTML = html;
@@ -968,11 +1049,21 @@
       }
 
       function syncRuleModalCommLabel() {
-        var isPer = document.getElementById('rmCommissionType').value === 'per_order';
-        document.getElementById('rmCommissionValLabel').textContent = isPer
-          ? '每单抽成金额（元/单）'
-          : '抽成比例（%，0~100）';
-        document.getElementById('rmCommissionVal').max = isPer ? '9999' : '100';
+        var val = document.getElementById('rmCommissionType').value;
+        var inp = document.getElementById('rmCommissionVal');
+        if (val === 'per_order') {
+          document.getElementById('rmCommissionValLabel').textContent = '每单抽成金额（元/单）';
+          inp.max = '9999';
+          inp.disabled = false;
+        } else if (val === 'cost_price') {
+          document.getElementById('rmCommissionValLabel').textContent = '按上方标准菜品供货底价自动算差额';
+          inp.disabled = true;
+          inp.value = '0';
+        } else {
+          document.getElementById('rmCommissionValLabel').textContent = '抽成比例（%，0~100）';
+          inp.max = '100';
+          inp.disabled = false;
+        }
       }
       document.getElementById('rmCommissionType').onchange = syncRuleModalCommLabel;
 
@@ -1008,11 +1099,13 @@
         document.getElementById('rmCatIds').value = (r.MatchCategoryIds || []).join(', ');
         document.getElementById('rmCats').value = (r.MatchCategories || []).join(', ');
         document.getElementById('rmKeywords').value = (r.MatchKeywords || []).join(', ');
+        document.getElementById('rmMenuItems').value = formatMenuItemsText(r.MenuItems);
+        document.getElementById('rmAllowedStores').value = (r.AllowedSourceStores || []).join(', ');
         document.getElementById('rmExcludes').value = (r.ExcludeKeywords || []).join(', ');
         document.getElementById('rmDefaultPrep').value = r.DefaultPrepMinutes !== undefined ? r.DefaultPrepMinutes : 15;
         document.getElementById('rmShortPrep').value = r.ShortPrepMinutes !== undefined ? r.ShortPrepMinutes : 10;
         document.getElementById('rmShortKeys').value = (r.ShortPrepKeywords || []).join(', ');
-        var cType = r.CommissionType === 'per_order' ? 'per_order' : 'percent';
+        var cType = (r.CommissionType === 'per_order' || r.CommissionType === 'cost_price') ? r.CommissionType : 'percent';
         document.getElementById('rmCommissionType').value = cType;
         document.getElementById('rmCommissionVal').value = cType === 'per_order'
           ? (r.CommissionPerOrderYuan !== undefined ? r.CommissionPerOrderYuan : 0)
@@ -1020,6 +1113,7 @@
         document.getElementById('rmMerchantToken').value = r.MerchantToken || '';
         document.getElementById('rmDailyPushType').value = r.DailyPushType || '';
         document.getElementById('rmDailyPushTarget').value = r.DailyPushTarget || '';
+        document.getElementById('rmRealtimePushMode').value = r.RealtimePushMode || 'offline';
         syncRuleModalPushUi();
         var dm = String(r.DeliveryMethod || '商户配送').trim();
         if (DELIVERY_PRESETS.indexOf(dm) >= 0) {
@@ -1069,6 +1163,12 @@
           prompt('请手动复制接单链接：', url);
         }
       };
+      window.__copyQrLink = function (url) {
+        var finalUrl = prompt('顾客桌贴扫码点单链接（请把末尾 seat= 改成对应桌号/机位号后生成二维码打印贴桌）：', url);
+        if (finalUrl && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(finalUrl).then(function () { toast('已复制扫码链接'); });
+        }
+      };
 
       document.getElementById('btnAddRule').onclick = function () { openRuleModal(-1); };
       document.getElementById('btnRuleCancel').onclick = function () { document.getElementById('ruleModal').className = 'overlay'; };
@@ -1083,15 +1183,19 @@
           alert('请填写合作商户店名');
           return;
         }
-        var cType = document.getElementById('rmCommissionType').value === 'per_order' ? 'per_order' : 'percent';
+        var rawCType = document.getElementById('rmCommissionType').value;
+        var cType = (rawCType === 'per_order' || rawCType === 'cost_price') ? rawCType : 'percent';
         var cVal = Math.max(0, parseFloat(document.getElementById('rmCommissionVal').value) || 0);
         var prevRule = editingIndex >= 0 ? rulesState[editingIndex] : {};
+        var menuItems = parseMenuItemsText(document.getElementById('rmMenuItems').value);
         var rule = {
           TargetStoreId: sid,
           MerchantName: name,
           MatchCategoryIds: splitTokens(document.getElementById('rmCatIds').value).map(function (x) { return parseInt(x, 10); }).filter(function (n) { return n > 0; }),
           MatchCategories: splitTokens(document.getElementById('rmCats').value),
           MatchKeywords: splitTokens(document.getElementById('rmKeywords').value),
+          MenuItems: menuItems,
+          AllowedSourceStores: splitTokens(document.getElementById('rmAllowedStores').value),
           ExcludeKeywords: splitTokens(document.getElementById('rmExcludes').value),
           DisabledItems: Array.isArray(prevRule.DisabledItems) ? prevRule.DisabledItems.slice() : [],
           PauseAcceptMode: prevRule.PauseAcceptMode || '',
@@ -1112,7 +1216,8 @@
           })(),
           MerchantToken: document.getElementById('rmMerchantToken').value.trim(),
           DailyPushType: document.getElementById('rmDailyPushType').value || '',
-          DailyPushTarget: document.getElementById('rmDailyPushTarget').value.trim()
+          DailyPushTarget: document.getElementById('rmDailyPushTarget').value.trim(),
+          RealtimePushMode: document.getElementById('rmRealtimePushMode').value || 'offline'
         };
         if (editingIndex >= 0) rulesState[editingIndex] = rule;
         else rulesState.push(rule);
@@ -1145,6 +1250,11 @@
           valEl.value = '';
           valEl.placeholder = '按商户规则';
           unitEl.textContent = '';
+        } else if (t === 'cost_price') {
+          valEl.disabled = true;
+          valEl.value = '';
+          valEl.placeholder = '按菜品底价';
+          unitEl.textContent = '差额';
         } else if (t === 'per_order') {
           valEl.disabled = false;
           valEl.max = '9999';
@@ -1185,6 +1295,8 @@
 
       function loadOrders(highlight) {
         var params = buildOrderQueryParams();
+        params.set('limit', String(ORD_PAGE_SIZE));
+        params.set('offset', String(ordOffset));
         apiFetch('/api/admin/orders?' + params.toString()).then(function (data) {
           lastOrderData = data;
           var s = data.summary || {};
@@ -1209,10 +1321,23 @@
 
           var stlBody = document.getElementById('stlMerchantBody');
           var ms = stl.by_merchant || [];
+          var activeMonth = (period && period.month) ? period.month : '';
           if (ms.length === 0) {
-            stlBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;">当前周期内暂无已接单结算数据</td></tr>';
+            stlBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#64748b;">当前周期内暂无已接单结算数据</td></tr>';
           } else {
             stlBody.innerHTML = ms.map(function (m) {
+              var sRec = m.settled_record;
+              var settleHtml = '-';
+              if (activeMonth) {
+                var mAttr = escJsAttr(activeMonth);
+                var sidAttr = escJsAttr(m.store_id);
+                if (sRec && sRec.settled) {
+                  settleHtml = '<span class="badge badge-online" title="' + esc(sRec.note || '') + '">已结清</span> ' +
+                    '<button type="button" class="btn btn-gray btn-sm" onclick="window.__toggleMonthSettled(\'' + mAttr + '\',\'' + sidAttr + '\',false,0)">撤销</button>';
+                } else {
+                  settleHtml = '<button type="button" class="btn btn-green btn-sm" onclick="window.__toggleMonthSettled(\'' + mAttr + '\',\'' + sidAttr + '\',true,' + Math.round(Number(m.net_settlement_fen || 0)) + ')">标记已结清</button>';
+                }
+              }
               return '<tr>' +
                 '<td><b>' + esc(m.merchant_name) + '</b></td>' +
                 '<td>' + esc(m.store_id) + '</td>' +
@@ -1221,6 +1346,7 @@
                 '<td>' + esc(m.commission_label || (m.commission_rate + '%')) + '</td>' +
                 '<td style="color:#dc2626;">-' + (m.commission_amount_fen / 100).toFixed(2) + '</td>' +
                 '<td><b style="color:#15803d;">' + (m.net_settlement_fen / 100).toFixed(2) + '</b></td>' +
+                '<td style="white-space:nowrap;">' + settleHtml + '</td>' +
                 '</tr>';
             }).join('');
           }
@@ -1233,6 +1359,13 @@
             toast('已完成核算：抽成后应结 ¥' + ((tot.net_settlement_fen || 0) / 100).toFixed(2));
           }
 
+          ordTotalMatched = Number(data.total_matched !== undefined ? data.total_matched : (s.total_count || 0));
+          var curPage = Math.floor(ordOffset / ORD_PAGE_SIZE) + 1;
+          var totalPages = Math.max(1, Math.ceil(ordTotalMatched / ORD_PAGE_SIZE));
+          document.getElementById('ordPageInfo').textContent = '第 ' + curPage + ' / ' + totalPages + ' 页（共 ' + ordTotalMatched + ' 笔）';
+          document.getElementById('btnOrdPrev').disabled = ordOffset <= 0;
+          document.getElementById('btnOrdNext').disabled = (ordOffset + ORD_PAGE_SIZE) >= ordTotalMatched;
+
           document.getElementById('orderSummary').innerHTML =
             '共筛选到 <b>' + (s.total_count || 0) + '</b> 笔 ｜ 已接单 <b>' + (s.accepted_count || 0) +
             '</b> 笔（成交额 <b style="color:#16a34a;">¥' + ((s.accepted_amount_fen || 0) / 100).toFixed(2) +
@@ -1242,7 +1375,7 @@
           var list = data.orders || [];
           var tbody = document.getElementById('ordersTableBody');
           if (list.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单</td></tr>';
             return;
           }
           var stLabel = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
@@ -1260,6 +1393,18 @@
             } else if (o.reject_reason) {
               remarkText += (remarkText ? ' | ' : '') + '<b style="color:#dc2626;">拒单:' + esc(o.reject_reason) + '</b>';
             }
+            var rfFen = Number(o.refund_required_fen || 0);
+            if ((o.status === 'Rejected' || o.status === 'Cancelled' || rfFen > 0)) {
+              var showRf = rfFen > 0 ? rfFen : Number(o.total_amount_fen || 0);
+              if (showRf > 0) {
+                remarkText += (remarkText ? ' ' : '') + (o.refund_confirmed_at
+                  ? '<span class="badge badge-online">已退清</span>'
+                  : '<span class="badge" style="background:#ffedd5;color:#9a3412;">待退¥' + (showRf / 100).toFixed(2) + '</span>');
+              }
+            }
+            var opHtml = (o.status === 'Pending' || o.status === 'Accepted')
+              ? '<button type="button" class="btn btn-red btn-sm" onclick="window.__adminCancelOrder(\'' + escJsAttr(o.order_sn) + '\')">冲正取消</button>'
+              : '-';
             return '<tr>' +
               '<td style="white-space:nowrap;">' + esc(fmtTime(o.created_at)) + '</td>' +
               '<td>' + esc(o.order_sn) + '</td>' +
@@ -1270,6 +1415,7 @@
               '<td><b>' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + '</b></td>' +
               '<td><span class="badge badge-' + esc(o.status) + '">' + esc(stLabel[o.status] || o.status) + '</span></td>' +
               '<td>' + (remarkText || '-') + '</td>' +
+              '<td style="white-space:nowrap;">' + opHtml + '</td>' +
               '</tr>';
           }).join('');
         }).catch(function () {});
@@ -1336,7 +1482,51 @@
         document.getElementById('fltTo').value = '';
         loadOrders(false);
       };
-      document.getElementById('btnQueryOrders').onclick = function () { loadOrders(false); };
+      document.getElementById('btnQueryOrders').onclick = function () { ordOffset = 0; loadOrders(false); };
+      document.getElementById('btnOrdPrev').onclick = function () {
+        ordOffset = Math.max(0, ordOffset - ORD_PAGE_SIZE);
+        loadOrders(false);
+      };
+      document.getElementById('btnOrdNext').onclick = function () {
+        if (ordOffset + ORD_PAGE_SIZE < ordTotalMatched) {
+          ordOffset += ORD_PAGE_SIZE;
+          loadOrders(false);
+        }
+      };
+      window.__adminCancelOrder = function (sn) {
+        var reason = prompt('老板冲正取消订单 ' + sn + '\n请输入取消原因：', '老板后台冲正取消');
+        if (reason === null) return;
+        apiFetch('/api/admin/orders/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_sn: sn, cancel_reason: reason.trim() || '老板后台冲正取消' })
+        }).then(function (data) {
+          toast(data.message || '已冲正取消');
+          loadOrders(false);
+        }).catch(function (err) {
+          alert('冲正失败：' + err.message);
+        });
+      };
+      window.__toggleMonthSettled = function (month, storeId, settled, paidFen) {
+        var note = '';
+        if (settled) {
+          var input = prompt('标记 ' + month + ' 商户「' + storeId + '」为已结清\n实付金额：¥' + (paidFen / 100).toFixed(2) + '\n请输入备注（如微信转账单号）：', '转账已结清');
+          if (input === null) return;
+          note = input.trim();
+        } else {
+          if (!confirm('确定撤销 ' + month + ' 商户「' + storeId + '」的已结清标记？')) return;
+        }
+        apiFetch('/api/admin/settlements', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month: month, store_id: storeId, settled: settled, paid_amount_fen: paidFen, note: note })
+        }).then(function () {
+          toast(settled ? '已登记为已结清' : '已撤销结清标记');
+          loadOrders(false);
+        }).catch(function (err) {
+          alert('操作失败：' + err.message);
+        });
+      };
       document.getElementById('btnCalcSettlement').onclick = function () { loadOrders(true); };
       document.getElementById('btnSaveMerchantRate').onclick = function () {
         var sid = document.getElementById('fltMerchant').value;

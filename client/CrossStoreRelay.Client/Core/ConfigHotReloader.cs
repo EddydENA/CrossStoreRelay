@@ -16,9 +16,25 @@ namespace CrossStoreRelay.Client.Core
         private readonly string _fileName;
         private readonly FileSystemWatcher _watcher;
         private readonly Timer _debounceTimer;
+        private long _suppressUntilTicks = 0;
         private volatile bool _disposed;
 
         public event Action<AppConfig> ConfigReloaded;
+
+        /// <summary>
+        /// 在程序自身写入 config.json 前短暂抑制文件监听事件，防止自触发重复弹窗与读写竞态。
+        /// </summary>
+        public void SuppressFor(int milliseconds)
+        {
+            int ms = milliseconds > 0 ? milliseconds : 1200;
+            long untilTicks = DateTime.UtcNow.AddMilliseconds(ms).Ticks;
+            Interlocked.Exchange(ref _suppressUntilTicks, untilTicks);
+        }
+
+        private bool IsSuppressed()
+        {
+            return DateTime.UtcNow.Ticks < Interlocked.Read(ref _suppressUntilTicks);
+        }
 
         public ConfigHotReloader(string configPath)
         {
@@ -42,7 +58,7 @@ namespace CrossStoreRelay.Client.Core
 
         private void OnFsEvent(object sender, FileSystemEventArgs e)
         {
-            if (_disposed) return;
+            if (_disposed || IsSuppressed()) return;
             if (string.Equals(e.Name, _fileName, StringComparison.OrdinalIgnoreCase))
             {
                 ScheduleReload();
@@ -51,7 +67,7 @@ namespace CrossStoreRelay.Client.Core
 
         private void OnFsRenamed(object sender, RenamedEventArgs e)
         {
-            if (_disposed) return;
+            if (_disposed || IsSuppressed()) return;
             if (string.Equals(e.Name, _fileName, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(e.OldName, _fileName, StringComparison.OrdinalIgnoreCase))
             {
@@ -70,7 +86,7 @@ namespace CrossStoreRelay.Client.Core
 
         private void OnDebounceElapsed(object state)
         {
-            if (_disposed) return;
+            if (_disposed || IsSuppressed()) return;
             TriggerReloadNow();
         }
 

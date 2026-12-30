@@ -441,3 +441,15 @@ Created（采集到新单）
 - 启用独立 `adminToken` 的正式模式下，未在 `rules.json` 注册的 `store_id` 或未分配专属 `MerchantToken` 的商户，一律拒绝使用前台 `authToken` 访问商户 HTTP API（`/api/merchant/orders*`、`/api/merchant/pause`、POST 导出）或建立 `role=merchant` WebSocket 连接（返回 `401` / `auth_error`）。
 - 启用独立 `adminToken` 时，禁止使用前台 `authToken` 以 `role=viewer` 订阅任何已注册合作商户的 `store_id`，防止旁路窃听商户订单。
 - `call_alert` 呼叫事件严格限定仅 `role=frontdesk` 可发送，且服务端强制锁定 `store_id = session.storeId`，仅转发给同门店 `frontdesk` / `viewer`，绝不转发给任何 `merchant` 连接。
+
+---
+
+## 内控风控、标准价格库、退款核销、结清登记与扫码预点单
+
+- **反代安全限流与本机桥接保护**：`trustProxy` 默认 `'loopback'`，鉴权失败限流按 `ip|scope`（`admin` / `frontdesk` / `merchant:<id>`）独立隔离，避免反代下全员 `429` 误封；本机飞书机器人桥接接口校验 `data/.loopback_secret`（`x-loopback-secret`）或无代理转发头的直连 loopback。
+- **标准菜品价格库（`MenuItems`）与供货底价差额结算（`cost_price`）**：规则支持 `MenuItems: [{ name, price_fen, cost_fen }]`、`AllowedSourceStores: []`（前台门店绑定）与 `RealtimePushMode`（`offline` / `always` / `off`）；下发前台与公开菜单自动剔除 `cost_fen`；新单冻结 `cost_price_fen_snapshot`。
+- **已接单取消时间窗风控**：商户接单超过 `frontdeskCancelAcceptedWindowSec`（默认 300 秒）后，普通前台取消返回 `403 CANCEL_WINDOW_EXPIRED`；老板后台可调用 `POST /api/admin/orders/cancel` 冲正取消。
+- **退款核销闭环**：支持 `POST /api/frontdesk/refund-confirm` 与 WS `order_refund_confirm` / `order_refund_confirmed` / `order_refund_ack`。
+- **月度结清登记**：`GET /api/admin/settlements?month=YYYY-MM` 与 `POST /api/admin/settlements`（持久化至 `data/settlements.json`），对账响应中按单月自动挂载 `settled_record`。
+- **顾客扫码菜单与预点单**：`/menu?store=<id>&seat=<桌号>`、`GET /api/public/menu`、`POST /api/public/preorder`（服务端按 `MenuItems` 零售价核定金额）、`GET /api/public/order-status?sn=...`；前台通过 `GET /api/frontdesk/preorders`、`POST /api/frontdesk/preorders/confirm`、`POST /api/frontdesk/preorders/dismiss` 审核放行。
+- **内置合成提示音**：`/audio/<name>.wav` 优先返回 `server/public/audio/` 自定义文件，缺失时由 `server/wav_synth.js` 实时返回预合成标准 PCM WAV。

@@ -17,8 +17,9 @@ namespace CrossStoreRelay.Client.Core
     /// </summary>
     public class ManagedWebSocketClient : IDisposable
     {
+        private const int MaxFragmentedMessageBytes = 2 * 1024 * 1024;
         private readonly object _sendLock = new object();
-        private readonly Random _rng = new Random();
+        private readonly RNGCryptoServiceProvider _rng = new RNGCryptoServiceProvider();
         private TcpClient _tcp;
         private Stream _stream;
         private Thread _readThread;
@@ -74,8 +75,22 @@ namespace CrossStoreRelay.Client.Core
                 if (isSecure)
                 {
                     SslStream ssl = new SslStream(baseStream, false);
-                    // 强制启用 TLS 1.2（3072 = SecurityProtocolType.Tls12）
-                    ssl.AuthenticateAsClient(uri.Host, null, SslProtocols.Tls12, false);
+                    // 优先尝试 TLS 1.3 + TLS 1.2；若老旧 Win7 SP1 不识别 12288 (Tls13) 则自动回退 TLS 1.2
+                    try
+                    {
+                        ssl.AuthenticateAsClient(uri.Host, null, (SslProtocols)12288 | SslProtocols.Tls12, false);
+                    }
+                    catch (Exception tlsEx)
+                    {
+                        if (tlsEx is ArgumentException || tlsEx is NotSupportedException)
+                        {
+                            ssl.AuthenticateAsClient(uri.Host, null, SslProtocols.Tls12, false);
+                        }
+                        else
+                        {
+                            throw;
+                        }
+                    }
                     _stream = ssl;
                 }
                 else
@@ -212,7 +227,7 @@ namespace CrossStoreRelay.Client.Core
                 lock (_sendLock)
                 {
                     if (!_isConnected || _stream == null) return false;
-                    _rng.NextBytes(maskKey);
+                    _rng.GetBytes(maskKey);
                     Buffer.BlockCopy(maskKey, 0, frame, offset, 4);
                     offset += 4;
                     for (int i = 0; i < len; i++)
@@ -314,6 +329,11 @@ namespace CrossStoreRelay.Client.Core
                     {
                         if (fragmented != null)
                         {
+                            if (fragmented.Length + payload.Length > MaxFragmentedMessageBytes)
+                            {
+                                disconnectReason = "分片消息超过 2MB 上限";
+                                break;
+                            }
                             fragmented.Write(payload, 0, payload.Length);
                             if (fin)
                             {
@@ -337,6 +357,11 @@ namespace CrossStoreRelay.Client.Core
                         }
                         else
                         {
+                            if (payload.Length > MaxFragmentedMessageBytes)
+                            {
+                                disconnectReason = "分片消息超过 2MB 上限";
+                                break;
+                            }
                             fragmented = new MemoryStream();
                             fragmented.Write(payload, 0, payload.Length);
                             fragmentedOpcode = opcode;

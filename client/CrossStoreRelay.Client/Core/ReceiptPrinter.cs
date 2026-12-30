@@ -169,6 +169,36 @@ namespace CrossStoreRelay.Client.Core
             return PrintOrder(mock, cfg, storeTitle, out error);
         }
 
+        /// <summary>
+        /// 在实际打印前预测量全部小票行总高度（百分之一英寸），防止聚会大单超过固定高度被裁切丢菜。
+        /// </summary>
+        public static float MeasureTotalReceiptHeight(List<ReceiptLine> lines, float printableWidth)
+        {
+            float y = 6f;
+            if (lines == null || lines.Count == 0) return 400f;
+            using (Bitmap dummy = new Bitmap(1, 1))
+            using (Graphics g = Graphics.FromImage(dummy))
+            {
+                foreach (ReceiptLine line in lines)
+                {
+                    if (line.Divider)
+                    {
+                        y += 10f;
+                        continue;
+                    }
+                    FontStyle style = line.Bold ? FontStyle.Bold : FontStyle.Regular;
+                    using (Font f = new Font("Microsoft YaHei UI", line.FontSize, style))
+                    using (StringFormat fmt = new StringFormat())
+                    {
+                        fmt.Alignment = line.Center ? StringAlignment.Center : StringAlignment.Near;
+                        SizeF measured = g.MeasureString(line.Text, f, (int)Math.Max(50f, printableWidth - 2f), fmt);
+                        y += Math.Max(measured.Height, f.GetHeight(g)) + 2f;
+                    }
+                }
+            }
+            return y;
+        }
+
         private static bool ExecutePrint(List<ReceiptLine> lines, PrinterConfig cfg, string jobName, out string error)
         {
             error = "";
@@ -179,6 +209,7 @@ namespace CrossStoreRelay.Client.Core
 
                 // 58mm ≈ 190 (1/100 inch)；80mm ≈ 285 (1/100 inch)
                 int widthHundredths = cfg.PaperWidthMm == 80 ? 285 : 190;
+                int dynamicHeight = Math.Max(400, (int)Math.Ceiling(MeasureTotalReceiptHeight(lines, widthHundredths - 10)) + 60);
 
                 for (int c = 0; c < copies; c++)
                 {
@@ -204,7 +235,7 @@ namespace CrossStoreRelay.Client.Core
                         }
 
                         pd.DefaultPageSettings.Margins = new Margins(4, 4, 4, 4);
-                        pd.DefaultPageSettings.PaperSize = new PaperSize("Receipt", widthHundredths, 1200);
+                        pd.DefaultPageSettings.PaperSize = new PaperSize("Receipt", widthHundredths, dynamicHeight);
 
                         pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
                         {

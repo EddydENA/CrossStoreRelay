@@ -28,10 +28,36 @@ namespace CrossStoreRelay.Client.Modules
         private readonly Dictionary<string, DateTime> _autoAcceptDeadlines = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _archivedSns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _archivedOrderList = new List<string>();
+        private readonly HashSet<string> _purgedSns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Queue<string> _purgedQueue = new Queue<string>();
         private readonly System.Threading.Timer _timeoutTimer;
         private string _configFilePath = "";
         private string _archiveFilePath = "";
+        private ConfigHotReloader _hotReloader;
+        private TcpPrintListener _tcpPrintListener;
         private const int MaxArchivedRecords = 3000;
+        private const int MaxPurgedCache = 5000;
+
+        public void SetHotReloader(ConfigHotReloader reloader)
+        {
+            _hotReloader = reloader;
+        }
+
+        public void SetTcpPrintListener(TcpPrintListener listener)
+        {
+            _tcpPrintListener = listener;
+        }
+
+        public void SubmitExternalCapturedOrder(OrderRecord order)
+        {
+            OnSourceOrderCaptured(order);
+        }
+
+        private void SuppressHotReload()
+        {
+            ConfigHotReloader r = _hotReloader;
+            if (r != null) r.SuppressFor(1500);
+        }
 
         public event Action<OrderRecord> OrderChanged;
         public event Action<string, OrderRecord> CriticalAlert;
@@ -397,6 +423,7 @@ namespace CrossStoreRelay.Client.Modules
                 string err;
                 if (!AppConfig.TryLoad(_configFilePath, out local, out err)) return;
                 local.AutoAcceptEnabled = enabled;
+                SuppressHotReload();
                 string tmp = _configFilePath + ".auto.tmp";
                 File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
                 if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
@@ -430,6 +457,7 @@ namespace CrossStoreRelay.Client.Modules
                     {
                         Directory.CreateDirectory(dir);
                     }
+                    SuppressHotReload();
                     string tmp = _configFilePath + ".ui.tmp";
                     File.WriteAllText(tmp, JsonHelper.SerializePretty(updated), new UTF8Encoding(false));
                     if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
@@ -444,13 +472,25 @@ namespace CrossStoreRelay.Client.Modules
                 ApplyConfigUpdate(updated);
                 _core.ApplyConnectionConfig(updated);
 
-                if (!string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase) && webLogSource != null && updated.DataSources != null)
+                if (!string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase) && updated.DataSources != null)
                 {
-                    todayLogFound = webLogSource.Rebind(
-                        updated.DataSources.PandaWebLogDir,
-                        updated.DataSources.PandaWebLogPattern,
-                        updated.DataSources.LogStartFromEnd,
-                        updated.DataSources.EnablePandaWebLog);
+                    if (webLogSource != null)
+                    {
+                        todayLogFound = webLogSource.Rebind(
+                            updated.DataSources.PandaWebLogDir,
+                            updated.DataSources.PandaWebLogPattern,
+                            updated.DataSources.LogStartFromEnd,
+                            updated.DataSources.EnablePandaWebLog);
+                    }
+                    if (_tcpPrintListener != null)
+                    {
+                        _tcpPrintListener.Rebind(
+                            updated.DataSources.TcpPrintHost,
+                            updated.DataSources.TcpPrintPort,
+                            updated.DataSources.EnableTcpPrintListener,
+                            updated.DataSources.TcpPrintForwardHost,
+                            updated.DataSources.TcpPrintForwardPort);
+                    }
                 }
                 return true;
             }
@@ -482,6 +522,7 @@ namespace CrossStoreRelay.Client.Modules
                 if (local.Printer == null) local.Printer = new PrinterConfig();
                 local.Printer.PrinterName = printerName ?? "";
                 local.Printer.EnablePrint = true;
+                SuppressHotReload();
                 string tmp = _configFilePath + ".prt.tmp";
                 File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
                 if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
@@ -568,13 +609,24 @@ namespace CrossStoreRelay.Client.Modules
 
             if (routesSnapshot.Count > 0)
             {
+                // 单品互斥归属：一道菜命中某个合作商户后即锁定，绝不重复拆发给多家商户导致双倍算账
+                HashSet<int> assignedIndices = new HashSet<int>();
                 foreach (MerchantRouteRule rule in routesSnapshot)
                 {
-                    List<OrderItem> matchedItems = new List<OrderItem>();
-                    foreach (OrderItem item in rawOrder.Items)
+                    if (rule.AllowedSourceStores != null && rule.AllowedSourceStores.Count > 0 &&
+                        !string.IsNullOrEmpty(sourceStoreId) &&
+                        !rule.AllowedSourceStores.Exists(delegate(string s) { return string.Equals(s, sourceStoreId, StringComparison.OrdinalIgnoreCase); }))
                     {
+                        continue;
+                    }
+                    List<OrderItem> matchedItems = new List<OrderItem>();
+                    for (int idx = 0; idx < rawOrder.Items.Count; idx++)
+                    {
+                        if (assignedIndices.Contains(idx)) continue;
+                        OrderItem item = rawOrder.Items[idx];
                         if (MatchesRule(item, rule))
                         {
+                            assignedIndices.Add(idx);
                             matchedItems.Add(item);
                         }
                     }
@@ -913,6 +965,7 @@ namespace CrossStoreRelay.Client.Modules
                 rec.Status = OrderStatus.Cancelled;
                 rec.CancelReason = cleanReason;
                 rec.CancelledAt = now;
+                rec.RefundRequiredFen = rec.TotalAmountFen;
                 rec.UpdatedAt = now;
                 _autoAcceptDeadlines.Remove(orderSn);
             }
@@ -930,6 +983,50 @@ namespace CrossStoreRelay.Client.Modules
             _core.SendOrEnqueue(msg);
 
             Logger.Info("前台已发起取消订单: sn=" + rec.OrderSn + " 原状态=" + (wasAccepted ? "Accepted" : "Pending") + " 原因=" + rec.CancelReason);
+            RaiseOrderChanged(rec);
+            return true;
+        }
+
+        /// <summary>
+        /// 网吧前台确认已向顾客退清拒单/取消/下架差价款项，形成退款闭环。
+        /// </summary>
+        public bool FrontdeskConfirmRefund(string orderSn, out string error)
+        {
+            error = "";
+            if (string.IsNullOrEmpty(orderSn))
+            {
+                error = "请先选择一条订单";
+                return false;
+            }
+            OrderRecord rec;
+            long now = JsonHelper.UnixNow();
+            lock (_ordersLock)
+            {
+                if (!_orders.TryGetValue(orderSn, out rec))
+                {
+                    error = "未找到该订单";
+                    return false;
+                }
+                if (rec.Status != OrderStatus.Rejected && rec.Status != OrderStatus.Cancelled && rec.RefundRequiredFen <= 0)
+                {
+                    error = "该订单当前无需退款核销";
+                    return false;
+                }
+                if (rec.RefundConfirmedAt > 0)
+                {
+                    error = "该订单已核销过退款";
+                    return false;
+                }
+                if (rec.RefundRequiredFen <= 0) rec.RefundRequiredFen = rec.TotalAmountFen;
+                rec.RefundConfirmedAt = now;
+                rec.UpdatedAt = now;
+            }
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["order_sn"] = rec.OrderSn;
+            payload["operator"] = _config.StoreId;
+            ProtocolMessage msg = ProtocolMessage.Create("order_refund_confirm", _config.StoreId, _config.Role, payload);
+            msg.source_store_id = rec.SourceStoreId;
+            _core.SendOrEnqueue(msg);
             RaiseOrderChanged(rec);
             return true;
         }
@@ -982,6 +1079,7 @@ namespace CrossStoreRelay.Client.Modules
                 rec.UpdatedAt = JsonHelper.UnixNow();
                 if (newStatus == OrderStatus.Rejected)
                 {
+                    if (rec.RefundRequiredFen <= 0) rec.RefundRequiredFen = rec.TotalAmountFen;
                     shouldAlertReject = true;
                 }
             }
@@ -1187,6 +1285,7 @@ namespace CrossStoreRelay.Client.Modules
                             rec.Status = OrderStatus.Cancelled;
                             rec.CancelReason = string.IsNullOrEmpty(reason) ? "前台取消订单" : reason;
                             rec.CancelledAt = cancelledAt;
+                            if (rec.RefundRequiredFen <= 0) rec.RefundRequiredFen = rec.TotalAmountFen;
                             rec.UpdatedAt = cancelledAt;
                             changed = true;
                         }
@@ -1213,11 +1312,28 @@ namespace CrossStoreRelay.Client.Modules
                 bool wasAccepted = JsonHelper.GetBool(msg.payload, "was_accepted", false);
                 int deliveredCount = JsonHelper.GetInt(msg.payload, "delivered_count", -1);
                 string ackMsg = JsonHelper.GetString(msg.payload, "message");
-                OrderRecord rec = GetOrder(sn);
+                OrderRecord rec = null;
+                bool reverted = false;
+                lock (_ordersLock)
+                {
+                    if (_orders.TryGetValue(sn, out rec) && !ok && rec.Status == OrderStatus.Cancelled)
+                    {
+                        // 服务端拒绝取消（如已接单超过 5 分钟取消时间窗）：回滚本地状态并强提醒
+                        rec.Status = rec.WasAccepted ? OrderStatus.Accepted : OrderStatus.Pending;
+                        rec.CancelReason = "";
+                        rec.CancelledAt = 0;
+                        rec.RefundRequiredFen = 0;
+                        reverted = true;
+                    }
+                }
+                if (reverted && rec != null)
+                {
+                    RaiseOrderChanged(rec);
+                }
                 if (!ok)
                 {
                     Logger.Warn("取消订单回执失败: sn=" + sn + " msg=" + ackMsg);
-                    if (rec != null) RaiseCriticalAlert("取消指令失败：" + ackMsg, rec);
+                    if (rec != null) RaiseCriticalAlert("取消指令被拒绝：" + ackMsg, rec);
                 }
                 else if (wasAccepted && deliveredCount == 0 && rec != null)
                 {
@@ -1225,6 +1341,24 @@ namespace CrossStoreRelay.Client.Modules
                     _core.Audio.EnqueueRejected();
                     RaiseCriticalAlert("商户当前离线！取消未送达，请立即电话通知停止制作", rec);
                 }
+            }
+            else if (msg.type == "order_refund_confirmed")
+            {
+                string sn = JsonHelper.GetString(msg.payload, "order_sn");
+                long confirmedAt = JsonHelper.GetLong(msg.payload, "refund_confirmed_at", JsonHelper.UnixNow());
+                long reqFen = JsonHelper.GetLong(msg.payload, "refund_required_fen", 0);
+                OrderRecord rec = null;
+                bool changed = false;
+                lock (_ordersLock)
+                {
+                    if (_orders.TryGetValue(sn, out rec) && rec.RefundConfirmedAt <= 0)
+                    {
+                        rec.RefundConfirmedAt = confirmedAt > 0 ? confirmedAt : JsonHelper.UnixNow();
+                        if (reqFen > 0) rec.RefundRequiredFen = reqFen;
+                        changed = true;
+                    }
+                }
+                if (changed && rec != null) RaiseOrderChanged(rec);
             }
             else if (msg.type == "order_status_update")
             {
@@ -1238,27 +1372,85 @@ namespace CrossStoreRelay.Client.Modules
                 string sn = JsonHelper.GetString(msg.payload, "order_sn");
                 bool ok = JsonHelper.GetBool(msg.payload, "ok", false);
                 int deliveredCount = JsonHelper.GetInt(msg.payload, "delivered_count", -1);
-                if (ok && !string.IsNullOrEmpty(sn))
+                string ackReason = JsonHelper.GetString(msg.payload, "reason");
+                if (string.IsNullOrEmpty(ackReason)) ackReason = JsonHelper.GetString(msg.payload, "message");
+                if (!string.IsNullOrEmpty(sn))
                 {
-                    OrderRecord rec = null;
-                    bool isTerminal = false;
-                    lock (_ordersLock)
+                    if (!ok)
                     {
-                        if (_orders.TryGetValue(sn, out rec))
+                        // 修复 P1-2：服务端拦截（全菜品下架 / 权限拒绝 / 无效明细）立即标记为拒单并强告警退款，绝不卡死在 Pending
+                        OrderRecord rejRec = null;
+                        bool updatedRej = false;
+                        lock (_ordersLock)
                         {
-                            rec.DeliveredAck = true;
-                            isTerminal = rec.IsTerminal;
+                            if (_orders.TryGetValue(sn, out rejRec) && !rejRec.IsTerminal)
+                            {
+                                rejRec.Status = OrderStatus.Rejected;
+                                rejRec.RejectReason = string.IsNullOrEmpty(ackReason) ? "云端拦截拒单" : ackReason;
+                                rejRec.RefundRequiredFen = rejRec.TotalAmountFen;
+                                rejRec.UpdatedAt = JsonHelper.UnixNow();
+                                updatedRej = true;
+                            }
+                        }
+                        if (updatedRej && rejRec != null)
+                        {
+                            Logger.Warn("云端拦截拒单: sn=" + sn + " reason=" + rejRec.RejectReason);
+                            _core.Audio.EnqueueRejected();
+                            RaiseCriticalAlert("订单被云端拦截（请退款）：" + rejRec.RejectReason, rejRec);
+                            RaiseOrderChanged(rejRec);
                         }
                     }
-                    if (rec != null)
+                    else
                     {
-                        RaiseOrderChanged(rec);
-                        bool isMerchantRole = string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase);
-                        if (!isMerchantRole && deliveredCount == 0 && !isTerminal)
+                        OrderRecord rec = null;
+                        bool isTerminal = false;
+                        bool partialAdjusted = false;
+                        long blockedAmtFen = JsonHelper.GetLong(msg.payload, "blocked_amount_fen", 0);
+                        long serverTotalFen = JsonHelper.GetLong(msg.payload, "total_amount_fen", -1);
+                        string serverRemark = JsonHelper.GetString(msg.payload, "remark");
+                        List<Dictionary<string, object>> serverItems = JsonHelper.GetDictList(msg.payload, "items");
+
+                        lock (_ordersLock)
                         {
-                            Logger.Warn("目标商户当前离线，订单已缓存云端: sn=" + rec.OrderSn + " merchant=" + rec.TargetStoreId);
-                            _core.Audio.EnqueueRejected();
-                            RaiseCriticalAlert("合作商户当前离线，请电话确认", rec);
+                            if (_orders.TryGetValue(sn, out rec))
+                            {
+                                rec.DeliveredAck = true;
+                                isTerminal = rec.IsTerminal;
+                                if (blockedAmtFen > 0 || (serverTotalFen >= 0 && serverTotalFen != rec.TotalAmountFen))
+                                {
+                                    if (serverItems.Count > 0)
+                                    {
+                                        rec.Items.Clear();
+                                        foreach (Dictionary<string, object> itDict in serverItems)
+                                        {
+                                            rec.Items.Add(OrderItem.FromPayload(itDict));
+                                        }
+                                    }
+                                    if (serverTotalFen >= 0) rec.TotalAmountFen = serverTotalFen;
+                                    if (!string.IsNullOrEmpty(serverRemark)) rec.Remark = serverRemark;
+                                    if (blockedAmtFen > 0) rec.RefundRequiredFen = blockedAmtFen;
+                                    partialAdjusted = true;
+                                }
+                            }
+                        }
+                        if (rec != null)
+                        {
+                            RaiseOrderChanged(rec);
+                            bool isMerchantRole = string.Equals(_config.Role, "merchant", StringComparison.OrdinalIgnoreCase);
+                            if (!isMerchantRole && partialAdjusted)
+                            {
+                                _core.Audio.EnqueueRejected();
+                                string diffTip = blockedAmtFen > 0
+                                    ? ("部分菜品已下架剔除！请退顾客差价 ¥" + (blockedAmtFen / 100.0m).ToString("0.00"))
+                                    : "云端已按实际有效明细重算订单金额，请核对";
+                                RaiseCriticalAlert(diffTip, rec);
+                            }
+                            if (!isMerchantRole && deliveredCount == 0 && !isTerminal)
+                            {
+                                Logger.Warn("目标商户当前离线，订单已缓存云端: sn=" + rec.OrderSn + " merchant=" + rec.TargetStoreId);
+                                _core.Audio.EnqueueRejected();
+                                RaiseCriticalAlert("合作商户当前离线，请电话确认", rec);
+                            }
                         }
                     }
                 }
@@ -1294,6 +1486,11 @@ namespace CrossStoreRelay.Client.Modules
                     lock (_ordersLock)
                     {
                         OrderRecord existing;
+                        if (rec.IsTerminal && _purgedSns.Contains(rec.OrderSn))
+                        {
+                            // 已被本地淘汰的陈旧完结单不再从 sync_state 回放塞回内存
+                            continue;
+                        }
                         if (!_orders.TryGetValue(rec.OrderSn, out existing))
                         {
                             _orders[rec.OrderSn] = rec;
@@ -1309,12 +1506,16 @@ namespace CrossStoreRelay.Client.Modules
                             existing.WasAccepted = rec.WasAccepted;
                             existing.UpdatedAt = rec.UpdatedAt;
                             if (rec.ReadyAt > 0) existing.ReadyAt = rec.ReadyAt;
+                            if (rec.RefundRequiredFen > 0) existing.RefundRequiredFen = rec.RefundRequiredFen;
+                            if (rec.RefundConfirmedAt > 0) existing.RefundConfirmedAt = rec.RefundConfirmedAt;
                             rec = existing;
                             updated = true;
                         }
-                        else if (!existing.IsReady && rec.ReadyAt > 0)
+                        else if ((!existing.IsReady && rec.ReadyAt > 0) || (existing.RefundConfirmedAt <= 0 && rec.RefundConfirmedAt > 0))
                         {
-                            existing.ReadyAt = rec.ReadyAt;
+                            if (rec.ReadyAt > 0) existing.ReadyAt = rec.ReadyAt;
+                            if (rec.RefundConfirmedAt > 0) existing.RefundConfirmedAt = rec.RefundConfirmedAt;
+                            if (rec.RefundRequiredFen > 0) existing.RefundRequiredFen = rec.RefundRequiredFen;
                             rec = existing;
                             updated = true;
                         }
@@ -1459,6 +1660,7 @@ namespace CrossStoreRelay.Client.Modules
                 r.MatchKeywords = ReadStringList(d, "MatchKeywords", "match_keywords");
                 r.ExcludeKeywords = ReadStringList(d, "ExcludeKeywords", "exclude_keywords");
                 r.DisabledItems = ReadStringList(d, "DisabledItems", "disabled_items");
+                r.AllowedSourceStores = ReadStringList(d, "AllowedSourceStores", "allowed_source_stores");
                 r.ShortPrepKeywords = ReadStringList(d, "ShortPrepKeywords", "short_prep_keywords");
                 r.DefaultPrepMinutes = d.ContainsKey("DefaultPrepMinutes")
                     ? JsonHelper.GetInt(d, "DefaultPrepMinutes", 15)
@@ -1516,6 +1718,7 @@ namespace CrossStoreRelay.Client.Modules
                 string err;
                 if (!AppConfig.TryLoad(_configFilePath, out local, out err)) return;
                 local.MerchantRoutes = routes;
+                SuppressHotReload();
                 string tmp = _configFilePath + ".sync.tmp";
                 File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
                 if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
@@ -1534,6 +1737,17 @@ namespace CrossStoreRelay.Client.Modules
                 string oldest = _archivedOrderList[0];
                 _archivedOrderList.RemoveAt(0);
                 _archivedSns.Remove(oldest);
+                // 修复 P1-6：淘汰归档记录时同步从内存 _orders 字典移除，彻底杜绝老单“死灰复燃”与内存无限增长
+                _orders.Remove(oldest);
+                if (_purgedSns.Add(oldest))
+                {
+                    _purgedQueue.Enqueue(oldest);
+                    while (_purgedQueue.Count > MaxPurgedCache)
+                    {
+                        string drop = _purgedQueue.Dequeue();
+                        _purgedSns.Remove(drop);
+                    }
+                }
             }
         }
 

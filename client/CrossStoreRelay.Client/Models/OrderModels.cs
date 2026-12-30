@@ -104,6 +104,8 @@ namespace CrossStoreRelay.Client.Models
         public int EstimatedPrepMinutes { get; set; }
         public long LastAlertAt { get; set; }
         public long ReadyAt { get; set; }
+        public long RefundRequiredFen { get; set; }
+        public long RefundConfirmedAt { get; set; }
 
         public OrderRecord()
         {
@@ -131,6 +133,8 @@ namespace CrossStoreRelay.Client.Models
             EstimatedPrepMinutes = 0;
             LastAlertAt = 0;
             ReadyAt = 0;
+            RefundRequiredFen = 0;
+            RefundConfirmedAt = 0;
         }
 
         /// <summary>
@@ -177,37 +181,11 @@ namespace CrossStoreRelay.Client.Models
         }
 
         /// <summary>
-        /// 根据默认菜单规则估算订单出餐时长（分钟）：
-        /// 包含单人套餐类返回 15 分钟；仅含小吃类返回 10 分钟；其余返回 0。
+        /// 获取订单预估出餐时长（分钟），完全由服务端与路由规则动态下发，不再硬编码旧菜名。
         /// </summary>
         public int EstimatePrepMinutes()
         {
-            if (EstimatedPrepMinutes > 0) return EstimatedPrepMinutes;
-            bool hasSnack = false;
-            if (Items != null)
-            {
-                string[] mealKeys = new string[] { "单人餐", "鸡块", "炸蛋锅", "巴沙鱼", "牛娃", "牛蛙", "牛肉拼鸡腿" };
-                string[] snackKeys = new string[] { "小酥肉", "红薯条" };
-                foreach (OrderItem item in Items)
-                {
-                    string name = item.Name ?? "";
-                    foreach (string mk in mealKeys)
-                    {
-                        if (name.IndexOf(mk, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            return 15;
-                        }
-                    }
-                    foreach (string sk in snackKeys)
-                    {
-                        if (name.IndexOf(sk, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            hasSnack = true;
-                        }
-                    }
-                }
-            }
-            return hasSnack ? 10 : 0;
+            return EstimatedPrepMinutes > 0 ? EstimatedPrepMinutes : 0;
         }
 
         public string GetPrepText()
@@ -300,6 +278,8 @@ namespace CrossStoreRelay.Client.Models
             d["updated_at"] = UpdatedAt;
             d["estimated_prep_minutes"] = EstimatePrepMinutes();
             d["ready_at"] = ReadyAt;
+            d["refund_required_fen"] = RefundRequiredFen;
+            d["refund_confirmed_at"] = RefundConfirmedAt;
 
             List<object> itemList = new List<object>();
             if (Items != null)
@@ -335,6 +315,8 @@ namespace CrossStoreRelay.Client.Models
             o.UpdatedAt = JsonHelper.GetLong(dict, "updated_at", o.CreatedAt);
             o.EstimatedPrepMinutes = JsonHelper.GetInt(dict, "estimated_prep_minutes", 0);
             o.ReadyAt = JsonHelper.GetLong(dict, "ready_at", 0);
+            o.RefundRequiredFen = JsonHelper.GetLong(dict, "refund_required_fen", 0);
+            o.RefundConfirmedAt = JsonHelper.GetLong(dict, "refund_confirmed_at", 0);
             o.Status = ParseStatus(JsonHelper.GetString(dict, "status"));
 
             List<Dictionary<string, object>> items = JsonHelper.GetDictList(dict, "items");

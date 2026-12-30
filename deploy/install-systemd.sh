@@ -21,10 +21,16 @@ fi
 
 mkdir -p "${APP_DIR}/public" "${APP_DIR}/data" "${APP_DIR}/backups"
 cp -f "${REPO_ROOT}/server/server.js" "${APP_DIR}/server.js"
+cp -f "${REPO_ROOT}/server/wav_synth.js" "${APP_DIR}/wav_synth.js"
+cp -f "${REPO_ROOT}/server/daily_report.js" "${APP_DIR}/daily_report.js"
+cp -f "${REPO_ROOT}/server/ai_assistant.js" "${APP_DIR}/ai_assistant.js"
 cp -f "${REPO_ROOT}/server/xlsx_export.js" "${APP_DIR}/xlsx_export.js"
+cp -f "${REPO_ROOT}/server/feishu_bot.py" "${APP_DIR}/feishu_bot.py"
 cp -f "${REPO_ROOT}/server/package.json" "${APP_DIR}/package.json"
 cp -f "${REPO_ROOT}/server/public/admin.html" "${APP_DIR}/public/admin.html"
+cp -f "${REPO_ROOT}/server/public/desk.html" "${APP_DIR}/public/desk.html"
 cp -f "${REPO_ROOT}/server/public/merchant.html" "${APP_DIR}/public/merchant.html"
+cp -f "${REPO_ROOT}/server/public/menu.html" "${APP_DIR}/public/menu.html"
 cp -f "${REPO_ROOT}/server/config.example.json" "${APP_DIR}/config.example.json"
 cp -f "${REPO_ROOT}/deploy/backup_data.sh" "${APP_DIR}/backup_data.sh"
 chmod 700 "${APP_DIR}/backup_data.sh"
@@ -72,7 +78,7 @@ WorkingDirectory=${APP_DIR}
 ExecStart=${NODE_BIN} ${APP_DIR}/server.js
 Restart=always
 RestartSec=3
-MemoryMax=256M
+MemoryMax=512M
 Environment=NODE_ENV=production
 
 [Install]

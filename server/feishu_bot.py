@@ -35,6 +35,8 @@ except ImportError:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+DATA_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json")
+LOOPBACK_SECRET_PATH = os.path.join(BASE_DIR, "data", ".loopback_secret")
 REPORT_CONFIG_PATH = os.path.join(BASE_DIR, "data", "report_config.json")
 
 # 消息幂等去重缓存（最多 500 条）
@@ -55,16 +57,33 @@ def load_json(path):
 
 
 def get_server_access():
-    cfg = load_json(CONFIG_PATH)
-    port = int(os.environ.get("RELAY_WS_PORT") or cfg.get("wsPort") or 8080)
+    # 优先读取同目录 config.json，缺失文件或字段时自动回退读取 data/config.json（兼容零配置启动）
+    data_cfg = load_json(DATA_CONFIG_PATH)
+    cfg = load_json(CONFIG_PATH) if os.path.exists(CONFIG_PATH) else {}
+    merged = dict(data_cfg)
+    merged.update({k: v for k, v in cfg.items() if v is not None and v != ""})
+    port = int(os.environ.get("RELAY_WS_PORT") or merged.get("wsPort") or 8080)
     admin_tok = (
         os.environ.get("RELAY_ADMIN_TOKEN")
-        or cfg.get("adminToken")
+        or merged.get("adminToken")
         or os.environ.get("RELAY_TOKEN")
-        or cfg.get("authToken")
+        or merged.get("authToken")
         or ""
     ).strip()
     return f"http://127.0.0.1:{port}", admin_tok
+
+
+def get_loopback_secret():
+    env_sec = (os.environ.get("RELAY_LOOPBACK_SECRET") or "").strip()
+    if env_sec:
+        return env_sec
+    if not os.path.exists(LOOPBACK_SECRET_PATH):
+        return ""
+    try:
+        with open(LOOPBACK_SECRET_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
 
 
 def get_feishu_creds():
@@ -78,13 +97,17 @@ def call_relay_api(path, payload):
     base_url, admin_tok = get_server_access()
     url = base_url + path
     body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "x-auth-token": admin_tok,
+    }
+    loopback_secret = get_loopback_secret()
+    if loopback_secret:
+        headers["x-loopback-secret"] = loopback_secret
     req = urllib.request.Request(
         url,
         data=body,
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "x-auth-token": admin_tok,
-        },
+        headers=headers,
         method="POST",
     )
     try:

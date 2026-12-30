@@ -274,6 +274,8 @@
       <span>~</span>
       <input id="autoEnd" type="time" value="22:00" style="padding:2px 4px;border:1px solid #fdba74;border-radius:4px;font-size:12px;" />
       <label style="border-left:1px solid #fdba74;padding-left:10px;"><input id="chkOrderReady" type="checkbox" /> 启用「已出餐」通知</label>
+      <label><input id="chkTtsVoice" type="checkbox" /> 语音播报(TTS)</label>
+      <label><input id="chkWakeLock" type="checkbox" /> 屏幕常亮防锁屏</label>
       <button type="button" id="btnPauseToggle" class="btn btn-sm" style="background:#dc2626;color:#fff;font-weight:bold;">暂停/拒绝接单</button>
       <span id="audioHint" style="color:#b45309;">首次打开请点左侧开启声音</span>
     </div>
@@ -370,7 +372,14 @@
       </div>
 
       <div class="panel">
-        <h2>订单对账明细</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">订单对账明细</h2>
+          <div style="display:flex;gap:6px;align-items:center;font-size:12px;color:#475569;">
+            <span id="rptPageInfo">第 1 页</span>
+            <button type="button" class="btn btn-disconnect btn-sm" id="btnRptPrev">上一页</button>
+            <button type="button" class="btn btn-disconnect btn-sm" id="btnRptNext">下一页</button>
+          </div>
+        </div>
         <table>
           <thead>
             <tr>
@@ -449,9 +458,17 @@
       var newOrderAudio = new Audio('/audio/new_order.wav');
       var acceptedAudio = new Audio('/audio/merchant_accepted.wav');
       var rejectedAudio = new Audio('/audio/merchant_rejected.wav');
+      var cancelledAudio = new Audio('/audio/order_cancelled.wav');
       newOrderAudio.preload = 'auto';
       acceptedAudio.preload = 'auto';
       rejectedAudio.preload = 'auto';
+      cancelledAudio.preload = 'auto';
+      var sharedAudioCtx = null;
+      var wakeLockSentinel = null;
+      var pendingActions = {}; // msg_id -> { sn, targetStatus, rejectReason, timer, kind }
+      var rptOffset = 0;
+      var RPT_PAGE_SIZE = 300;
+      var rptTotalMatched = 0;
 
       var pageTitle = document.getElementById('pageTitle');
       var statusBadge = document.getElementById('statusBadge');
@@ -479,6 +496,8 @@
       var autoStart = document.getElementById('autoStart');
       var autoEnd = document.getElementById('autoEnd');
       var chkOrderReady = document.getElementById('chkOrderReady');
+      var chkTtsVoice = document.getElementById('chkTtsVoice');
+      var chkWakeLock = document.getElementById('chkWakeLock');
       var autoAcceptTimers = {};
       var audioHint = document.getElementById('audioHint');
       var orderListEl = document.getElementById('orderList');
@@ -501,6 +520,8 @@
         if (saved.autoStart) autoStart.value = saved.autoStart;
         if (saved.autoEnd) autoEnd.value = saved.autoEnd;
         if (typeof saved.orderReady === 'boolean') chkOrderReady.checked = saved.orderReady;
+        if (typeof saved.ttsVoice === 'boolean') chkTtsVoice.checked = saved.ttsVoice;
+        if (typeof saved.wakeLock === 'boolean') chkWakeLock.checked = saved.wakeLock;
         var urlParams = new URLSearchParams(location.search);
         var qStore = urlParams.get('store_id');
         if (qStore) storeIdInput.value = qStore;
@@ -520,7 +541,9 @@
             autoSched: chkAutoSched.checked,
             autoStart: autoStart.value || '10:00',
             autoEnd: autoEnd.value || '22:00',
-            orderReady: chkOrderReady.checked
+            orderReady: chkOrderReady.checked,
+            ttsVoice: chkTtsVoice.checked,
+            wakeLock: chkWakeLock.checked
           }));
         } catch (e) {}
       }
@@ -568,6 +591,50 @@
         saveConfig();
         renderOrders();
       };
+      chkTtsVoice.onchange = saveConfig;
+
+      function syncWakeLock() {
+        if (!('wakeLock' in navigator) || !navigator.wakeLock) {
+          if (chkWakeLock.checked) {
+            audioHint.textContent = '当前浏览器不支持常亮防锁屏，建议使用新版 Chrome/Edge';
+          }
+          return;
+        }
+        if (chkWakeLock.checked) {
+          navigator.wakeLock.request('screen').then(function (lock) {
+            wakeLockSentinel = lock;
+            audioHint.textContent = '已开启屏幕常亮防锁屏';
+            lock.addEventListener('release', function () {
+              wakeLockSentinel = null;
+            });
+          }).catch(function () {
+            audioHint.textContent = '常亮请求被系统拒绝（需 HTTPS 或前台标签页）';
+          });
+        } else if (wakeLockSentinel) {
+          try { wakeLockSentinel.release(); } catch (e) {}
+          wakeLockSentinel = null;
+        }
+      }
+      chkWakeLock.onchange = function () {
+        saveConfig();
+        syncWakeLock();
+      };
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible' && chkWakeLock.checked && !wakeLockSentinel) {
+          syncWakeLock();
+        }
+      });
+
+      function speakChinese(text) {
+        if (!chkTtsVoice.checked) return;
+        try {
+          if (!('speechSynthesis' in window) || !window.SpeechSynthesisUtterance) return;
+          var u = new SpeechSynthesisUtterance(String(text || ''));
+          u.lang = 'zh-CN';
+          u.rate = 1.05;
+          window.speechSynthesis.speak(u);
+        } catch (e) {}
+      }
 
       // Tab 切换
       var tabEls = document.querySelectorAll('.nav-tab');
@@ -602,15 +669,20 @@
         try {
           var Ctx = window.AudioContext || window.webkitAudioContext;
           if (!Ctx) return;
-          var ctx = new Ctx();
-          var osc = ctx.createOscillator();
-          var gain = ctx.createGain();
+          if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+            sharedAudioCtx = new Ctx();
+          }
+          if (sharedAudioCtx.state === 'suspended' && sharedAudioCtx.resume) {
+            sharedAudioCtx.resume().catch(function () {});
+          }
+          var osc = sharedAudioCtx.createOscillator();
+          var gain = sharedAudioCtx.createGain();
           osc.frequency.value = freq || 880;
           osc.connect(gain);
-          gain.connect(ctx.destination);
+          gain.connect(sharedAudioCtx.destination);
           osc.start();
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-          osc.stop(ctx.currentTime + 0.36);
+          gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.35);
+          osc.stop(sharedAudioCtx.currentTime + 0.36);
         } catch (e) {}
       }
 
@@ -653,6 +725,10 @@
         });
       }
 
+      function escJsAttr(s) {
+        return escapeHtml(String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+      }
+
       function fmtTime(sec) {
         var d = new Date((sec || Math.floor(Date.now() / 1000)) * 1000 + BJ_OFFSET_MS);
         var p = function (n) { return n < 10 ? '0' + n : '' + n; };
@@ -660,15 +736,7 @@
       }
 
       function estimatePrepMinutes(o) {
-        if (o.estimated_prep_minutes && o.estimated_prep_minutes > 0) return o.estimated_prep_minutes;
-        var items = o.items || [];
-        var hasSnack = false;
-        for (var i = 0; i < items.length; i++) {
-          var n = String(items[i].name || '');
-          if (/(单人餐|鸡块|炸蛋锅|巴沙鱼|牛娃|牛蛙|牛肉拼鸡腿)/.test(n)) return 15;
-          if (/(小酥肉|红薯条)/.test(n)) hasSnack = true;
-        }
-        return hasSnack ? 10 : 0;
+        return (o && o.estimated_prep_minutes && o.estimated_prep_minutes > 0) ? o.estimated_prep_minutes : 0;
       }
 
       // ===== 月度对账与只读抽成结算（严格按 store_id 隔离，抽成率只读展示）=====
@@ -721,6 +789,8 @@
         errEl.style.display = 'none';
 
         var params = buildReportParams();
+        params.set('limit', String(RPT_PAGE_SIZE));
+        params.set('offset', String(rptOffset));
         fetch('/api/merchant/orders?' + params.toString(), {
           headers: { 'X-Auth-Token': token }
         }).then(function (res) {
@@ -741,7 +811,10 @@
             ? ('¥' + Number(data.commission_per_order_yuan || 0).toFixed(2) + '/单')
             : (Number(data.commission_rate || 0) + '%'));
           document.getElementById('kpiRev').textContent = ((stl.gross_amount_fen !== undefined ? stl.gross_amount_fen : (s.accepted_amount_fen || 0)) / 100).toFixed(2);
-          document.getElementById('kpiRate').textContent = cLabel;
+          var settledRec = (data.settlement && data.settlement.by_merchant && data.settlement.by_merchant[0])
+            ? data.settlement.by_merchant[0].settled_record
+            : null;
+          document.getElementById('kpiRate').textContent = cLabel + (settledRec && settledRec.settled ? '（已结清）' : '');
           document.getElementById('kpiComm').textContent = ((stl.commission_amount_fen || 0) / 100).toFixed(2);
           document.getElementById('kpiNet').textContent = ((stl.net_settlement_fen !== undefined ? stl.net_settlement_fen : (s.accepted_amount_fen || 0)) / 100).toFixed(2);
           if (data.delivery_method) {
@@ -750,6 +823,13 @@
           document.getElementById('kpiAccepted').textContent = s.accepted_count || 0;
           document.getElementById('kpiTotal').textContent = s.total_count || 0;
           document.getElementById('kpiRejected').textContent = s.rejected_count || 0;
+
+          rptTotalMatched = Number(data.total_matched !== undefined ? data.total_matched : (s.total_count || 0));
+          var curPage = Math.floor(rptOffset / RPT_PAGE_SIZE) + 1;
+          var totalPages = Math.max(1, Math.ceil(rptTotalMatched / RPT_PAGE_SIZE));
+          document.getElementById('rptPageInfo').textContent = '第 ' + curPage + ' / ' + totalPages + ' 页（共 ' + rptTotalMatched + ' 笔）';
+          document.getElementById('btnRptPrev').disabled = rptOffset <= 0;
+          document.getElementById('btnRptNext').disabled = (rptOffset + RPT_PAGE_SIZE) >= rptTotalMatched;
 
           if (highlight) {
             var panel = document.getElementById('merchantSettlementPanel');
@@ -846,7 +926,17 @@
         document.getElementById('rptTo').value = '';
         loadReport(false);
       };
-      document.getElementById('btnQueryReport').onclick = function () { loadReport(false); };
+      document.getElementById('btnQueryReport').onclick = function () { rptOffset = 0; loadReport(false); };
+      document.getElementById('btnRptPrev').onclick = function () {
+        rptOffset = Math.max(0, rptOffset - RPT_PAGE_SIZE);
+        loadReport(false);
+      };
+      document.getElementById('btnRptNext').onclick = function () {
+        if (rptOffset + RPT_PAGE_SIZE < rptTotalMatched) {
+          rptOffset += RPT_PAGE_SIZE;
+          loadReport(false);
+        }
+      };
       document.getElementById('btnCopyMerchantBill').onclick = function () {
         if (!lastMerchantReport || !lastMerchantReport.settlement) {
           alert('请先点击查询对账加载数据');
@@ -979,15 +1069,17 @@
             reasonMeta = ' | <b style="color:#dc2626">拒单原因：' + escapeHtml(o.reject_reason) + '</b>';
           }
           html += '<div class="order-meta">来源：' + escapeHtml(srcName) + (o.remark ? ' | 备注：' + escapeHtml(o.remark) : '') + reasonMeta + '</div>';
+          var snAttr = escJsAttr(o.order_sn);
+          var isSubmitting = Boolean(o.__pendingAction);
           html += '<div class="actions">';
-          html += '<button class="btn btn-accept" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__acceptOrder(\'' + escapeHtml(o.order_sn) + '\')">立即接单</button>';
-          html += '<button class="btn btn-reject" ' + (isTerminal ? 'disabled' : '') + ' onclick="window.__toggleReject(\'' + escapeHtml(o.order_sn) + '\')">拒单</button>';
-          html += '<button class="btn btn-print" onclick="window.__printOrder(\'' + escapeHtml(o.order_sn) + '\')">打印小票</button>';
+          html += '<button class="btn btn-accept" ' + ((isTerminal || isSubmitting) ? 'disabled' : '') + ' onclick="window.__acceptOrder(\'' + snAttr + '\')">' + (o.__pendingAction === 'Accepted' ? '提交中...' : '立即接单') + '</button>';
+          html += '<button class="btn btn-reject" ' + ((isTerminal || isSubmitting) ? 'disabled' : '') + ' onclick="window.__toggleReject(\'' + snAttr + '\')">' + (o.__pendingAction === 'Rejected' ? '提交中...' : '拒单') + '</button>';
+          html += '<button class="btn btn-print" onclick="window.__printOrder(\'' + snAttr + '\')">打印小票</button>';
           if (chkOrderReady.checked && o.status === 'Accepted') {
             if (o.ready_at && o.ready_at > 0) {
               html += '<button class="btn" style="background:#0d9488;padding:9px 14px;" disabled>已通知取餐</button>';
             } else {
-              html += '<button class="btn" style="background:#0d9488;padding:9px 14px;font-weight:bold;" onclick="window.__markReady(\'' + escapeHtml(o.order_sn) + '\')">已出餐（通知自提）</button>';
+              html += '<button class="btn" style="background:#0d9488;padding:9px 14px;font-weight:bold;" ' + (o.__pendingReady ? 'disabled' : '') + ' onclick="window.__markReady(\'' + snAttr + '\')">' + (o.__pendingReady ? '通知中...' : '已出餐（通知自提）') + '</button>';
             }
           }
           html += '</div>';
@@ -1003,10 +1095,10 @@
             html += '<option value="__custom__">自定义原因...</option>';
             html += '</select>';
             html += '<input id="rejReasonCustom" type="text" placeholder="请输入拒单原因" style="display:none;width:160px;padding:5px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:13px;" />';
-            html += '<button class="btn btn-reject" style="padding:6px 12px;font-size:12px;" onclick="window.__confirmRejectSelect(\'' + escapeHtml(o.order_sn) + '\')">确认拒单</button>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'食材售罄\')">售罄</button>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'后厨繁忙暂无法出餐\')">繁忙</button>';
-            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + escapeHtml(o.order_sn) + '\',\'已打烊/暂停接单\')">打烊</button>';
+            html += '<button class="btn btn-reject" style="padding:6px 12px;font-size:12px;" onclick="window.__confirmRejectSelect(\'' + snAttr + '\')">确认拒单</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + snAttr + '\',\'食材售罄\')">售罄</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + snAttr + '\',\'后厨繁忙暂无法出餐\')">繁忙</button>';
+            html += '<button class="btn btn-quick" onclick="window.__rejectOrder(\'' + snAttr + '\',\'已打烊/暂停接单\')">打烊</button>';
             html += '</div>';
           }
           html += '</div>';
@@ -1014,19 +1106,41 @@
         orderListEl.innerHTML = html;
       }
 
+      function finalizeStatusSuccess(sn, status, reason) {
+        var o = orders[sn];
+        if (!o) return;
+        var wasSame = (o.status === status);
+        o.status = status;
+        o.reject_reason = reason || '';
+        delete o.__pendingAction;
+        if (activeRejectSn === sn) activeRejectSn = null;
+        renderOrders();
+        if (!wasSame) {
+          if (status === 'Accepted') {
+            playAudio(acceptedAudio, 660);
+            if (chkAutoPrint.checked) {
+              setTimeout(function () { window.__printOrder(sn); }, 250);
+            }
+          } else if (status === 'Rejected') {
+            playAudio(rejectedAudio, 330);
+          }
+        }
+      }
+
       function sendStatus(sn, status, reason) {
         var o = orders[sn];
-        if (!o || o.status === 'Accepted' || o.status === 'Rejected' || o.status === 'Cancelled') return;
+        if (!o || o.status === 'Accepted' || o.status === 'Rejected' || o.status === 'Cancelled' || o.__pendingAction) return;
         if (autoAcceptTimers[sn]) {
           clearTimeout(autoAcceptTimers[sn]);
           delete autoAcceptTimers[sn];
         }
         if (!ws || ws.readyState !== 1) {
-          alert('当前未连接服务器');
+          alert('当前未连接服务器，操作未提交');
           return;
         }
+        var msgId = String(Date.now()) + Math.random().toString(16).slice(2, 10);
         var msg = {
-          msg_id: String(Date.now()) + Math.random().toString(16).slice(2, 10),
+          msg_id: msgId,
           type: 'order_status_update',
           store_id: storeIdInput.value.trim(),
           source_store_id: o.source_store_id || '',
@@ -1043,19 +1157,28 @@
             updated_at: Math.floor(Date.now() / 1000)
           }
         };
-        ws.send(JSON.stringify(msg));
-        o.status = status;
-        o.reject_reason = reason || '';
-        activeRejectSn = null;
+        // 等待服务端 order_status_ack 确认后才正式锁死终态并触发自动打印，彻底杜绝弱网假接单
+        o.__pendingAction = status;
         renderOrders();
-
-        if (status === 'Accepted') {
-          playAudio(acceptedAudio, 660);
-          if (chkAutoPrint.checked) {
-            setTimeout(function () { window.__printOrder(sn); }, 250);
+        var timer = setTimeout(function () {
+          if (pendingActions[msgId]) {
+            delete pendingActions[msgId];
+            if (orders[sn] && orders[sn].__pendingAction) {
+              delete orders[sn].__pendingAction;
+              renderOrders();
+              alert('网络超时未收到服务端确认，请检查连接后重试接单/拒单（单号：' + sn + '）');
+            }
           }
-        } else if (status === 'Rejected') {
-          playAudio(rejectedAudio, 330);
+        }, 5000);
+        pendingActions[msgId] = { kind: 'status', sn: sn, status: status, reason: reason || '', timer: timer };
+        try {
+          ws.send(JSON.stringify(msg));
+        } catch (err) {
+          clearTimeout(timer);
+          delete pendingActions[msgId];
+          delete o.__pendingAction;
+          renderOrders();
+          alert('发送失败：' + err.message);
         }
       }
 
@@ -1092,14 +1215,28 @@
       };
       window.__markReady = function (sn) {
         var o = orders[sn];
-        if (!o || o.status !== 'Accepted' || (o.ready_at && o.ready_at > 0)) return;
+        if (!o || o.status !== 'Accepted' || (o.ready_at && o.ready_at > 0) || o.__pendingReady) return;
         if (!ws || ws.readyState !== 1) {
           alert('当前未连接服务器');
           return;
         }
         var nowSec = Math.floor(Date.now() / 1000);
+        var msgId = String(Date.now()) + Math.random().toString(16).slice(2, 10);
+        o.__pendingReady = true;
+        renderOrders();
+        var timer = setTimeout(function () {
+          if (pendingActions[msgId]) {
+            delete pendingActions[msgId];
+            if (orders[sn] && orders[sn].__pendingReady) {
+              delete orders[sn].__pendingReady;
+              renderOrders();
+              alert('出餐通知超时未获服务端确认，请检查网络后重试');
+            }
+          }
+        }, 5000);
+        pendingActions[msgId] = { kind: 'ready', sn: sn, readyAt: nowSec, timer: timer };
         ws.send(JSON.stringify({
-          msg_id: String(Date.now()) + Math.random().toString(16).slice(2, 10),
+          msg_id: msgId,
           type: 'order_ready',
           store_id: storeIdInput.value.trim(),
           source_store_id: o.source_store_id || '',
@@ -1114,8 +1251,6 @@
             ready_at: nowSec
           }
         }));
-        o.ready_at = nowSec;
-        renderOrders();
       };
 
       function startRepeatAlertLoop() {
@@ -1197,6 +1332,7 @@
               orders[p.order_sn] = p;
               renderOrders();
               playAudio(newOrderAudio, 980);
+              speakChinese('来新单啦，' + (p.computer_name || '吧台') + '，共' + ((Number(p.total_amount_fen || 0)) / 100).toFixed(0) + '元');
               if (p.status === 'Pending' && !pauseState.paused && chkAutoAccept.checked && isWithinAutoSchedule()) {
                 var dSec = Math.max(0, Math.min(300, parseInt(numAutoDelay.value, 10) || 0));
                 if (dSec === 0) {
@@ -1213,6 +1349,33 @@
                   })(p.order_sn);
                 }
               }
+            } else if (msg.type === 'order_status_ack' && msg.payload) {
+              var sa = msg.payload;
+              var pa = sa.ref_msg_id ? pendingActions[sa.ref_msg_id] : null;
+              if (pa) {
+                clearTimeout(pa.timer);
+                delete pendingActions[sa.ref_msg_id];
+              }
+              if (sa.ok) {
+                finalizeStatusSuccess(sa.order_sn, sa.status || (pa && pa.status) || 'Accepted', (pa && pa.reason) || '');
+              } else {
+                if (orders[sa.order_sn]) delete orders[sa.order_sn].__pendingAction;
+                renderOrders();
+                alert('操作未成功：' + (sa.message || '服务端拒绝'));
+              }
+            } else if (msg.type === 'order_ready_ack' && msg.payload) {
+              var ra = msg.payload;
+              var pra = ra.ref_msg_id ? pendingActions[ra.ref_msg_id] : null;
+              if (pra) {
+                clearTimeout(pra.timer);
+                delete pendingActions[ra.ref_msg_id];
+              }
+              if (orders[ra.order_sn]) {
+                delete orders[ra.order_sn].__pendingReady;
+                if (ra.ok) orders[ra.order_sn].ready_at = (pra && pra.readyAt) || Math.floor(Date.now() / 1000);
+                renderOrders();
+              }
+              if (!ra.ok && ra.message) alert('出餐通知失败：' + ra.message);
             } else if (msg.type === 'order_status_update') {
               var u = msg.payload || {};
               if (autoAcceptTimers[u.order_sn]) {
@@ -1220,9 +1383,7 @@
                 delete autoAcceptTimers[u.order_sn];
               }
               if (orders[u.order_sn]) {
-                orders[u.order_sn].status = u.status;
-                orders[u.order_sn].reject_reason = u.reject_reason || '';
-                renderOrders();
+                finalizeStatusSuccess(u.order_sn, u.status, u.reject_reason || '');
               }
             } else if (msg.type === 'order_ready' && msg.payload) {
               var rd = msg.payload;
@@ -1251,7 +1412,8 @@
                 ? ('⚠ 紧急停单提醒：前台已强制取消已接单 [' + seat + ']（单号 ' + c.order_sn + '），原因：' + (c.cancel_reason || '前台取消订单') + '，请立即停止制作！')
                 : ('前台已取消待接单 [' + seat + ']（单号 ' + c.order_sn + '），原因：' + (c.cancel_reason || '前台取消订单'));
               banner.style.display = 'flex';
-              playAudio(rejectedAudio, 280);
+              playAudio(cancelledAudio, 280);
+              speakChinese((c.was_accepted ? '紧急停单！' : '') + (seat) + '订单已取消，请注意停止制作');
             } else if (msg.type === 'sync_state' && msg.payload && Array.isArray(msg.payload.orders)) {
               for (var i = 0; i < msg.payload.orders.length; i++) {
                 var s = msg.payload.orders[i];

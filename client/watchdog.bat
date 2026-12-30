@@ -7,6 +7,10 @@ set "APP_EXE=%~dp0CrossStoreRelay.Client.exe"
 echo [%date% %time%] 正在启动 %APP_EXE% ...
 "%APP_EXE%"
 set "EXIT_CODE=%errorlevel%"
-echo [%date% %time%] 程序退出，退出码=%EXIT_CODE%，5 秒后自动拉起...
+if "%EXIT_CODE%"=="0" (
+    echo [%date% %time%] 程序已正常退出，守护进程随之结束。
+    exit /b 0
+)
+echo [%date% %time%] 程序异常退出，退出码=%EXIT_CODE%，5 秒后自动拉起...
 timeout /t 5 /nobreak >nul
 goto loop

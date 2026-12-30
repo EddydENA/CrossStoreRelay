@@ -300,6 +300,56 @@ function detectKeywordConflicts(targetStoreId, candidateKeywords, existingRules)
   return conflicts.slice(0, 30);
 }
 
+/** 规范化 AI 提取的带价格标准菜品列表 */
+function normalizeAiMenuItems(rawArr) {
+  if (!Array.isArray(rawArr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const it of rawArr) {
+    if (!it || typeof it !== 'object') continue;
+    const name = String(it.name || '').trim().slice(0, 60);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let priceFen = 0;
+    if (it.price_fen !== undefined && it.price_fen !== null && it.price_fen !== '') {
+      const n = Number(it.price_fen);
+      if (Number.isFinite(n) && n >= 0) priceFen = Math.round(n);
+    } else if (it.price_yuan !== undefined && it.price_yuan !== null && it.price_yuan !== '') {
+      const n = Number(it.price_yuan);
+      if (Number.isFinite(n) && n >= 0) priceFen = Math.round(n * 100);
+    }
+    let costFen = 0;
+    if (it.cost_fen !== undefined && it.cost_fen !== null && it.cost_fen !== '') {
+      const n = Number(it.cost_fen);
+      if (Number.isFinite(n) && n >= 0) costFen = Math.round(n);
+    } else if (it.cost_yuan !== undefined && it.cost_yuan !== null && it.cost_yuan !== '') {
+      const n = Number(it.cost_yuan);
+      if (Number.isFinite(n) && n >= 0) costFen = Math.round(n * 100);
+    }
+    out.push({ name, price_fen: Math.min(10000000, priceFen), cost_fen: Math.min(10000000, costFen) });
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+
+/** 合并标准菜品价格列表 */
+function mergeMenuItems(baseItems, addItems, removeNames) {
+  const removeSet = new Set(cleanStringList(removeNames, false).map((x) => x.toLowerCase()));
+  const map = new Map();
+  for (const it of normalizeAiMenuItems(baseItems)) {
+    if (!removeSet.has(it.name.toLowerCase())) {
+      map.set(it.name.toLowerCase(), it);
+    }
+  }
+  for (const it of normalizeAiMenuItems(addItems)) {
+    if (removeSet.has(it.name.toLowerCase())) continue;
+    map.set(it.name.toLowerCase(), it);
+  }
+  return Array.from(map.values()).slice(0, 500);
+}
+
 /** 按新增/移除清单合并列表并返回变更明细 */
 function mergeListWithDiff(baseArr, addArr, removeArr, filterSingleChar) {
   const base = cleanStringList(baseArr, false);
@@ -353,17 +403,18 @@ function buildSystemPrompt(mode, targetStoreId, existingRules) {
     '2. exclude_keywords（排除关键词）：主动建议容易与自营商品或赠品重名的词（如：免费、纸巾、拖鞋、充电、泡面、矿泉水、续冰、瓶装、罐装等，或根据菜单行业补充常见冲突词）。',
     '3. 如果用户提到统一前缀（如“[咖啡]”），优先把前缀词作为关键词。',
     '4. target_store_id：新建时给出简洁英文小写/数字/下划线代号（如 kfc_01、tea_house），绝不与现有商户重复。',
-    '5. 增量更新（update）时：只填写 add_keywords / remove_keywords / add_excludes / remove_excludes / add_disabled_items / remove_disabled_items / add_categories / remove_categories / add_short_prep_keywords，以及用户明确提到要修改的 updated_fields（如 merchant_name、default_prep_minutes、short_prep_minutes、delivery_method、commission_type、commission_rate、commission_per_order_yuan）。如果用户说“下架/沽清某菜”填入 add_disabled_items；说“恢复上架某菜”填入 remove_disabled_items。',
-    '6. 仅输出一个严格合法的 JSON 对象，不要包含多余解释文字。',
+    '5. 增量更新（update）时：只填写 add_keywords / remove_keywords / add_excludes / remove_excludes / add_disabled_items / remove_disabled_items / add_categories / remove_categories / add_short_prep_keywords / add_menu_items / remove_menu_items，以及用户明确提到要修改的 updated_fields（如 merchant_name、default_prep_minutes、short_prep_minutes、delivery_method、commission_type、commission_rate、commission_per_order_yuan）。如果用户说“下架/沽清某菜”填入 add_disabled_items；说“恢复上架某菜”填入 remove_disabled_items。',
+    '6. 如果菜单包含明确价格（例如“生椰拿铁 18”或“鸡排饭 22（底价18）”），请一并提取到 menu_items（新建）或 add_menu_items（增量更新），格式为 [{"name":"生椰拿铁","price_yuan":18,"cost_yuan":0}]；无底价时 cost_yuan 填 0。',
+    '7. 仅输出一个严格合法的 JSON 对象，不要包含多余解释文字。',
     '',
     '【现有合作商户摘要】',
     JSON.stringify(summaryRules),
     '',
     '【输出 JSON 格式】',
     '新建（action="create"）：',
-    '{"action":"create","reply":"简短中文说明（识别几道菜、排除了哪些泛词）","target_store_id":"english_id","merchant_name":"商户中文名","match_categories":["分类"],"match_keywords":["菜品1","菜品2"],"exclude_keywords":["免费","纸巾"],"disabled_items":[],"default_prep_minutes":15,"short_prep_minutes":10,"short_prep_keywords":["小吃","饮品"],"commission_type":"percent","commission_rate":0,"commission_per_order_yuan":0,"delivery_method":"商户配送"}',
+    '{"action":"create","reply":"简短中文说明（识别几道菜、排除了哪些泛词）","target_store_id":"english_id","merchant_name":"商户中文名","match_categories":["分类"],"match_keywords":["菜品1","菜品2"],"menu_items":[{"name":"菜品1","price_yuan":18,"cost_yuan":0}],"exclude_keywords":["免费","纸巾"],"disabled_items":[],"default_prep_minutes":15,"short_prep_minutes":10,"short_prep_keywords":["小吃","饮品"],"commission_type":"percent","commission_rate":0,"commission_per_order_yuan":0,"delivery_method":"商户配送"}',
     '增量更新（action="update"）：',
-    '{"action":"update","reply":"简短中文说明（新增/移除了哪些词）","target_store_id":"目标store_id","add_keywords":["新菜1"],"remove_keywords":[],"add_excludes":[],"remove_excludes":[],"add_disabled_items":[],"remove_disabled_items":[],"add_categories":[],"remove_categories":[],"add_short_prep_keywords":[],"updated_fields":{}}',
+    '{"action":"update","reply":"简短中文说明（新增/移除了哪些词）","target_store_id":"目标store_id","add_keywords":["新菜1"],"remove_keywords":[],"add_menu_items":[{"name":"新菜1","price_yuan":18,"cost_yuan":0}],"remove_menu_items":[],"add_excludes":[],"remove_excludes":[],"add_disabled_items":[],"remove_disabled_items":[],"add_categories":[],"remove_categories":[],"add_short_prep_keywords":[],"updated_fields":{}}',
     '仅问答（action="chat"）：',
     '{"action":"chat","reply":"简短中文回答"}'
   ].join('\n');
@@ -659,7 +710,8 @@ function createAiAssistant(deps) {
       const mName = String(parsed.merchant_name || '新合作商户').trim() || '新合作商户';
       const sid = ensureUniqueStoreId(parsed.target_store_id, mName, existingRules);
       const cats = cleanStringList(parsed.match_categories, false);
-      const kws = cleanStringList(parsed.match_keywords, true);
+      const menuItems = normalizeAiMenuItems(parsed.menu_items);
+      const kws = cleanStringList((Array.isArray(parsed.match_keywords) ? parsed.match_keywords : []).concat(menuItems.map((m) => m.name)), true);
       const excludes = cleanStringList(parsed.exclude_keywords, false);
       const disabledItems = cleanStringList(parsed.disabled_items, false);
       const shortKws = cleanStringList(parsed.short_prep_keywords, false);
@@ -669,6 +721,7 @@ function createAiAssistant(deps) {
         MatchCategoryIds: [],
         MatchCategories: cats,
         MatchKeywords: kws,
+        MenuItems: menuItems,
         ExcludeKeywords: excludes,
         DisabledItems: disabledItems,
         DefaultPrepMinutes: parsed.default_prep_minutes !== undefined ? parsed.default_prep_minutes : 15,
@@ -723,7 +776,10 @@ function createAiAssistant(deps) {
       };
     }
 
-    const kwMerge = mergeListWithDiff(baseRule.MatchKeywords, parsed.add_keywords, parsed.remove_keywords, true);
+    const addedMenuItems = normalizeAiMenuItems(parsed.add_menu_items);
+    const mergedMenuItems = mergeMenuItems(baseRule.MenuItems, addedMenuItems, parsed.remove_menu_items);
+    const kwAddWithMenu = (Array.isArray(parsed.add_keywords) ? parsed.add_keywords : []).concat(addedMenuItems.map((m) => m.name));
+    const kwMerge = mergeListWithDiff(baseRule.MatchKeywords, kwAddWithMenu, parsed.remove_keywords, true);
     const exMerge = mergeListWithDiff(baseRule.ExcludeKeywords, parsed.add_excludes, parsed.remove_excludes, false);
     const disMerge = mergeListWithDiff(baseRule.DisabledItems, parsed.add_disabled_items, parsed.remove_disabled_items, false);
     const catMerge = mergeListWithDiff(baseRule.MatchCategories, parsed.add_categories, parsed.remove_categories, false);
@@ -735,10 +791,16 @@ function createAiAssistant(deps) {
       MatchCategoryIds: Array.isArray(baseRule.MatchCategoryIds) ? baseRule.MatchCategoryIds.slice() : [],
       MatchCategories: catMerge.result,
       MatchKeywords: kwMerge.result,
+      MenuItems: mergedMenuItems,
       ExcludeKeywords: exMerge.result,
       DisabledItems: disMerge.result,
       ShortPrepKeywords: spMerge.result,
-      // 严禁 AI 覆盖专属密钥与推送目标
+      // 严禁 AI 覆盖专属密钥、推送目标、暂停接单状态与门店绑定
+      AllowedSourceStores: Array.isArray(baseRule.AllowedSourceStores) ? baseRule.AllowedSourceStores.slice() : [],
+      RealtimePushMode: baseRule.RealtimePushMode || '',
+      PauseAcceptMode: baseRule.PauseAcceptMode || '',
+      PauseAcceptUntil: Number(baseRule.PauseAcceptUntil || 0),
+      PauseAcceptReason: baseRule.PauseAcceptReason || '',
       MerchantToken: baseRule.MerchantToken || '',
       DailyPushType: baseRule.DailyPushType || '',
       DailyPushTarget: baseRule.DailyPushTarget || ''

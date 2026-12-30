@@ -163,6 +163,7 @@
     <h1 id="pageTitle">前台手工点单台（免收银系统接入）</h1>
     <div class="hdr-right">
       <a class="link-btn" href="/admin" target="_blank">老板总控后台</a>
+      <a class="link-btn" href="/menu" target="_blank" id="lnkMenu">顾客扫码菜单</a>
       <a class="link-btn" href="/merchant?store_id=merchant_demo" target="_blank" id="lnkMerchant">合作商户控制台</a>
       <span id="wsBadge" class="badge badge-offline">未连接</span>
     </div>
@@ -183,6 +184,10 @@
   <div class="grid">
     <!-- 左栏：手工录单 -->
     <div class="panel">
+      <div id="preorderBox" style="display:none;background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:10px 12px;margin-bottom:14px;">
+        <div style="font-weight:bold;color:#9a3412;font-size:13px;margin-bottom:8px;">顾客扫码待收款确认预点单（确认收款后一键推给后厨）</div>
+        <div id="preorderList"></div>
+      </div>
       <h2>手工录单</h2>
 
       <div class="row-2">
@@ -335,6 +340,12 @@
         });
       }
 
+      function escJsAttr(s) {
+        return esc(String(s === null || s === undefined ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+      }
+
+      var preorders = {};
+
       function fmtTime(sec) {
         var d = new Date(((sec || Math.floor(Date.now() / 1000)) * 1000) + BJ_OFFSET_MS);
         var p = function (n) { return n < 10 ? '0' + n : '' + n; };
@@ -363,6 +374,7 @@
       function renderQuickChips() {
         var sid = selMerchant.value;
         var m = merchants.find(function (x) { return x.target_store_id === sid; });
+        var menuItems = (m && Array.isArray(m.menu_items)) ? m.menu_items : [];
         var kws = (m && Array.isArray(m.match_keywords)) ? m.match_keywords.slice(0, 12) : [];
         var ps = m && m.pause_state;
         if (ps && ps.paused) {
@@ -371,28 +383,45 @@
           showAlert('该商户当前已暂停接单（' + (ps.label || '') + '）：' + (ps.reason || '暂不接单'), true);
         } else {
           btnSubmit.disabled = false;
-          btnSubmit.textContent = '确认发送给合作商户';
+          btnSubmit.textContent = '确认收款并发送给商户';
         }
         if (m) {
           document.getElementById('lnkMerchant').href = '/merchant?store_id=' + encodeURIComponent(m.target_store_id);
         }
-        if (kws.length === 0) {
+        document.getElementById('lnkMenu').href = '/menu?store=' + encodeURIComponent(storeIdEl.value.trim() || 'store_front_01');
+        if (menuItems.length === 0 && kws.length === 0) {
           quickChipsWrap.style.display = 'none';
           return;
         }
         quickChipsWrap.style.display = 'block';
-        quickChips.innerHTML = kws.map(function (k) {
-          var dis = isItemDisabled(m, k);
-          return '<button type="button" class="chip" data-name="' + esc(k) + '"' +
-            (dis ? ' disabled style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;text-decoration:line-through;cursor:not-allowed;"' : '') +
-            '>' + esc(k) + (dis ? '（已下架）' : '') + '</button>';
-        }).join('');
+        if (menuItems.length > 0) {
+          quickChips.innerHTML = menuItems.map(function (it) {
+            var dis = isItemDisabled(m, it.name);
+            var priceYuan = (Number(it.price_fen || 0) / 100).toFixed(2);
+            return '<button type="button" class="chip" data-name="' + esc(it.name) + '" data-price="' + esc(priceYuan) + '"' +
+              (dis ? ' disabled style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;text-decoration:line-through;cursor:not-allowed;"' : '') +
+              '>' + esc(it.name) + ' ¥' + priceYuan + (dis ? '（已下架）' : '') + '</button>';
+          }).join('');
+        } else {
+          quickChips.innerHTML = kws.map(function (k) {
+            var dis = isItemDisabled(m, k);
+            return '<button type="button" class="chip" data-name="' + esc(k) + '" data-price=""' +
+              (dis ? ' disabled style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;text-decoration:line-through;cursor:not-allowed;"' : '') +
+              '>' + esc(k) + (dis ? '（已下架）' : '') + '</button>';
+          }).join('');
+        }
         var btns = quickChips.querySelectorAll('.chip');
         for (var i = 0; i < btns.length; i++) {
           btns[i].onclick = function () {
             if (this.disabled) return;
             document.getElementById('inpItemName').value = this.getAttribute('data-name');
-            document.getElementById('inpPrice').focus();
+            var pr = this.getAttribute('data-price');
+            if (pr !== null && pr !== '') {
+              document.getElementById('inpPrice').value = pr;
+              document.getElementById('inpQty').focus();
+            } else {
+              document.getElementById('inpPrice').focus();
+            }
           };
         }
       }
@@ -481,14 +510,27 @@
           } else if (o.reject_reason) {
             rej = ' | <b style="color:#dc2626;">拒单：' + esc(o.reject_reason) + '</b>';
           }
+          var snAttr = escJsAttr(o.order_sn);
           var canCancel = (o.status === 'Pending' || o.status === 'Accepted');
           var cancelBtn = canCancel
-            ? ' <button type="button" class="btn btn-red btn-sm" style="margin-left:6px;" onclick="window.__openCancelModal(\'' + esc(o.order_sn) + '\')">取消订单</button>'
+            ? ' <button type="button" class="btn btn-red btn-sm" style="margin-left:6px;" onclick="window.__openCancelModal(\'' + snAttr + '\')">取消订单</button>'
             : '';
+          var refundReqFen = Number(o.refund_required_fen || 0);
+          var needsRefund = (o.status === 'Rejected' || o.status === 'Cancelled' || refundReqFen > 0);
+          var refundDisplayFen = refundReqFen > 0 ? refundReqFen : Number(o.total_amount_fen || 0);
+          var refundHtml = '';
+          if (needsRefund && refundDisplayFen > 0) {
+            if (o.refund_confirmed_at && Number(o.refund_confirmed_at) > 0) {
+              refundHtml = ' <span class="badge" style="background:#dcfce7;color:#166534;">已退清</span>';
+            } else {
+              refundHtml = ' <span class="badge" style="background:#ffedd5;color:#9a3412;">待退¥' + (refundDisplayFen / 100).toFixed(2) + '</span>' +
+                ' <button type="button" class="btn btn-sm" style="background:#ea580c;margin-left:4px;" onclick="window.__confirmRefund(\'' + snAttr + '\')">确认已退款</button>';
+            }
+          }
           return '<div class="order-card ' + esc(o.status) + '">' +
             '<div class="order-head">' +
             '<span>' + esc(o.computer_name || '吧台') + ' · ' + esc(o.merchant_name || o.target_store_id) + '</span>' +
-            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span>' + (o.ready_at && o.status === 'Accepted' ? ' <span class="badge" style="background:#ccfbf1;color:#115e59;">已出餐</span>' : '') + cancelBtn + '</span>' +
+            '<span>¥' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + ' <span class="badge badge-' + esc(o.status) + '">' + esc(stMap[o.status] || o.status) + '</span>' + (o.ready_at && o.status === 'Accepted' ? ' <span class="badge" style="background:#ccfbf1;color:#115e59;">已出餐</span>' : '') + cancelBtn + refundHtml + '</span>' +
             '</div>' +
             '<div class="order-body">' + itemsHtml + '</div>' +
             '<div class="order-meta">单号：' + esc(o.order_sn) + ' | ' + esc(fmtTime(o.created_at)) + (o.remark ? (' | 备注：' + esc(o.remark)) : '') + rej + '</div>' +
@@ -560,10 +602,94 @@
         });
       };
 
+      function renderPreorders() {
+        var box = document.getElementById('preorderBox');
+        var listEl = document.getElementById('preorderList');
+        var keys = Object.keys(preorders).filter(function (k) { return preorders[k] && preorders[k].status === 'AwaitingPay'; });
+        if (keys.length === 0) {
+          box.style.display = 'none';
+          return;
+        }
+        keys.sort(function (a, b) { return (preorders[b].created_at || 0) - (preorders[a].created_at || 0); });
+        box.style.display = 'block';
+        listEl.innerHTML = keys.map(function (k) {
+          var po = preorders[k];
+          var itemsStr = (po.items || []).map(function (it) { return esc(it.name) + '×' + esc(it.amount || 1); }).join('、');
+          var pidAttr = escJsAttr(po.preorder_id);
+          return '<div style="background:#fff;border:1px solid #fed7aa;border-radius:6px;padding:8px 10px;margin-bottom:6px;font-size:12px;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<span><b>' + esc(po.computer_name || '吧台') + '</b> · ' + esc(po.merchant_name || po.target_store_id) + ' · <b style="color:#ea580c;">¥' + (Number(po.total_amount_fen || 0) / 100).toFixed(2) + '</b></span>' +
+            '<span>' +
+            '<button type="button" class="btn btn-green btn-sm" onclick="window.__confirmPreorder(\'' + pidAttr + '\')">已收款·推后厨</button> ' +
+            '<button type="button" class="btn btn-gray btn-sm" onclick="window.__dismissPreorder(\'' + pidAttr + '\')">作废</button>' +
+            '</span>' +
+            '</div>' +
+            '<div style="color:#334155;margin-top:4px;">' + itemsStr + (po.remark ? (' | 备注：' + esc(po.remark)) : '') + '</div>' +
+            '</div>';
+        }).join('');
+      }
+
+      function loadPreorders() {
+        var token = tokenEl.value.trim();
+        var storeId = storeIdEl.value.trim() || 'store_front_01';
+        if (!token) return;
+        fetch('/api/frontdesk/preorders?source_store_id=' + encodeURIComponent(storeId), {
+          headers: { 'X-Auth-Token': token }
+        }).then(function (r) { return r.json(); }).then(function (d) {
+          if (!d || !d.ok) return;
+          preorders = {};
+          (d.preorders || []).forEach(function (po) { preorders[po.preorder_id] = po; });
+          renderPreorders();
+        }).catch(function () {});
+      }
+
+      window.__confirmPreorder = function (pid) {
+        var token = tokenEl.value.trim();
+        fetch('/api/frontdesk/preorders/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+          body: JSON.stringify({ preorder_id: pid })
+        }).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '确认失败'); return d; }); })
+          .then(function (d) {
+            if (preorders[pid]) delete preorders[pid];
+            renderPreorders();
+            if (d.order) { orders[d.order.order_sn] = d.order; renderOrders(); }
+            showAlert('预点单已确认收款并推送至后厨：' + (d.order ? d.order.order_sn : ''), false);
+          }).catch(function (err) { showAlert('确认预点单失败：' + err.message, true); });
+      };
+
+      window.__dismissPreorder = function (pid) {
+        if (!confirm('确认作废该未付款预点单？')) return;
+        var token = tokenEl.value.trim();
+        fetch('/api/frontdesk/preorders/dismiss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+          body: JSON.stringify({ preorder_id: pid })
+        }).then(function (r) { return r.json(); }).then(function () {
+          if (preorders[pid]) delete preorders[pid];
+          renderPreorders();
+        }).catch(function () {});
+      };
+
+      window.__confirmRefund = function (sn) {
+        var token = tokenEl.value.trim();
+        var storeId = storeIdEl.value.trim() || 'store_front_01';
+        fetch('/api/frontdesk/refund-confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+          body: JSON.stringify({ source_store_id: storeId, order_sn: sn, operator: storeId })
+        }).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '核销失败'); return d; }); })
+          .then(function (d) {
+            if (d.order) { orders[d.order.order_sn] = d.order; renderOrders(); }
+            showAlert('已核销退款：' + sn, false);
+          }).catch(function (err) { showAlert('退款核销失败：' + err.message, true); });
+      };
+
       function loadMerchants() {
         var token = tokenEl.value.trim();
+        var srcId = storeIdEl.value.trim() || 'store_front_01';
         if (!token) { showAlert('请先输入前台密钥', true); return Promise.reject(new Error('no token')); }
-        return fetch('/api/frontdesk/merchants', {
+        return fetch('/api/frontdesk/merchants?source_store_id=' + encodeURIComponent(srcId), {
           headers: { 'X-Auth-Token': token }
         }).then(function (res) {
           return res.json().then(function (data) {
@@ -622,6 +748,29 @@
             var msg = JSON.parse(ev.data);
             if (msg.type === 'auth_ok') {
               setBadge('在线 (' + storeId + ')', true);
+              loadPreorders();
+            } else if (msg.type === 'config_sync') {
+              // 老板在总控台改菜品下架、调价或商户暂停接单时实时同步刷新
+              loadMerchants().catch(function () {});
+            } else if (msg.type === 'order_new' && msg.payload && msg.payload.order_sn) {
+              // 同门店其他前台终端（桌面端 / 其他平板）新下的订单实时同步展示
+              orders[msg.payload.order_sn] = msg.payload;
+              renderOrders();
+            } else if (msg.type === 'order_refund_confirmed' && msg.payload && msg.payload.order_sn) {
+              var rc = msg.payload;
+              if (orders[rc.order_sn]) {
+                orders[rc.order_sn].refund_confirmed_at = rc.refund_confirmed_at || Math.floor(Date.now() / 1000);
+                renderOrders();
+              }
+            } else if (msg.type === 'preorder_new' && msg.payload && msg.payload.preorder_id) {
+              preorders[msg.payload.preorder_id] = msg.payload;
+              renderPreorders();
+              showAlert('收到新的顾客扫码预点单（' + (msg.payload.computer_name || '吧台') + '），请收款后确认推送！', false);
+            } else if (msg.type === 'preorder_updated' && msg.payload && msg.payload.preorder_id) {
+              var pu = msg.payload;
+              if (pu.status !== 'AwaitingPay') delete preorders[pu.preorder_id];
+              else preorders[pu.preorder_id] = pu;
+              renderPreorders();
             } else if (msg.type === 'auth_error') {
               setBadge('鉴权失败', false);
               showAlert('连接失败：' + (msg.payload && msg.payload.reason), true);
@@ -636,6 +785,9 @@
               if (orders[u.order_sn]) {
                 orders[u.order_sn].status = u.status;
                 orders[u.order_sn].reject_reason = u.reject_reason || '';
+                if (u.status === 'Rejected' && !orders[u.order_sn].refund_required_fen) {
+                  orders[u.order_sn].refund_required_fen = orders[u.order_sn].total_amount_fen || 0;
+                }
                 renderOrders();
               }
               if (u.status === 'Rejected') {

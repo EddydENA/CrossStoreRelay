@@ -453,7 +453,7 @@ function createDailyReportManager(deps) {
   }
 
   /** 群机器人 Webhook 发送纯文本（兼容飞书 / 企微 / 钉钉） */
-  async function sendWebhookText(webhookUrl, title, text) {
+  async function sendWebhookText(webhookUrl, title, text, timeoutMs) {
     if (!isValidHttpUrl(webhookUrl)) throw new Error('Webhook 地址无效');
     const lower = String(webhookUrl).toLowerCase();
     const content = title ? `${title}\n${text}` : String(text || '');
@@ -465,7 +465,7 @@ function createDailyReportManager(deps) {
     } else {
       body = { msg_type: 'text', title: title || '', text: String(text || '') };
     }
-    const resp = await postJson(webhookUrl, body);
+    const resp = await postJson(webhookUrl, body, null, timeoutMs);
     const j = resp.json || {};
     if (resp.status < 200 || resp.status >= 300) {
       throw new Error(`Webhook 发送失败: HTTP ${resp.status}`);
@@ -480,14 +480,14 @@ function createDailyReportManager(deps) {
   }
 
   /** PushPlus 微信直达推送 */
-  async function sendPushPlus(token, title, text) {
+  async function sendPushPlus(token, title, text, timeoutMs) {
     if (!token) throw new Error('未填写 PushPlus Token');
     const resp = await postJson(endpoints.pushplusUrl, {
       token: String(token).trim(),
       title: String(title || '每日对账单').slice(0, 80),
       content: String(text || ''),
       template: 'txt'
-    });
+    }, null, timeoutMs);
     const j = resp.json || {};
     if (resp.status < 200 || resp.status >= 300 || (j.code !== undefined && j.code !== 200)) {
       throw new Error(`PushPlus 发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
@@ -496,7 +496,7 @@ function createDailyReportManager(deps) {
   }
 
   /** WxPusher 微信推送 */
-  async function sendWxPusher(appToken, uid, title, text) {
+  async function sendWxPusher(appToken, uid, title, text, timeoutMs) {
     if (!appToken) throw new Error('未在后台配置全局 WxPusher AppToken');
     if (!uid) throw new Error('未填写商户 WxPusher UID');
     const resp = await postJson(endpoints.wxpusherUrl, {
@@ -505,7 +505,7 @@ function createDailyReportManager(deps) {
       content: String(text || ''),
       contentType: 1,
       uids: [String(uid).trim()]
-    });
+    }, null, timeoutMs);
     const j = resp.json || {};
     if (resp.status < 200 || resp.status >= 300 || (j.code !== undefined && j.code !== 1000)) {
       throw new Error(`WxPusher 发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
@@ -790,6 +790,82 @@ function createDailyReportManager(deps) {
     }
   }
 
+  // 实时新单/紧急停单推送幂等去重缓存（60 秒窗口，防止重连补发重复骚扰商户）
+  const realtimePushCache = new Map();
+
+  /**
+   * 向合作商户异步推送实时来新单或紧急停单提醒（复用 PushPlus / WxPusher / 群 Webhook）
+   * 绝不抛出未捕获异常阻塞主下单链路，超时控制在 6 秒内。
+   * @param {object} rule 合作商户规则
+   * @param {'order_new'|'order_cancelled'} eventType 事件类型
+   * @param {object} order 订单对象
+   */
+  async function notifyMerchantRealtimeEvent(rule, eventType, order) {
+    try {
+      if (!rule || !order || !order.order_sn) return { ok: false, skipped: true };
+      const pushType = String(rule.DailyPushType || '').trim().toLowerCase();
+      const pushTarget = String(rule.DailyPushTarget || '').trim();
+      if (!pushType || !pushTarget) return { ok: false, skipped: true };
+
+      const dedupKey = `${order.order_sn}:${eventType}`;
+      const now = Date.now();
+      const prevAt = realtimePushCache.get(dedupKey) || 0;
+      if (now - prevAt < 60000) {
+        return { ok: true, skipped: true, reason: 'deduplicated' };
+      }
+      realtimePushCache.set(dedupKey, now);
+      if (realtimePushCache.size > 2000) {
+        for (const [k, ts] of Array.from(realtimePushCache.entries())) {
+          if (now - ts > 120000) realtimePushCache.delete(k);
+        }
+      }
+
+      const merchantName = rule.MerchantName || rule.TargetStoreId || '合作商户';
+      const seat = order.computer_name || '吧台';
+      const itemsText = Array.isArray(order.items) && order.items.length > 0
+        ? order.items.map((it) => `${it.name || ''}×${it.amount || 1}`).join('、')
+        : '（无明细）';
+      const isCancel = eventType === 'order_cancelled';
+      const title = isCancel
+        ? `【紧急停单】${merchantName} · ${seat} 已取消`
+        : `【新点单】${merchantName} · ${seat} ¥${fenToYuan(order.total_amount_fen)}`;
+
+      const lines = [
+        isCancel ? '⚠ 前台已强制取消订单，请立即核对并停止制作！' : `收到来自 ${brandName} 的新订单，请及时接单制作！`,
+        `机位/桌号：${seat}`,
+        `订单号：${order.order_sn}`,
+        `菜品明细：${itemsText}`,
+        `订单金额：¥${fenToYuan(order.total_amount_fen)}`
+      ];
+      if (isCancel) {
+        lines.push(`原状态：${order.was_accepted ? '已接单（务必停做！）' : '待接单'}`);
+        lines.push(`取消原因：${order.cancel_reason || '前台取消订单'}`);
+      } else if (order.remark) {
+        lines.push(`顾客备注：${order.remark}`);
+      }
+      const mUrl = buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
+      if (mUrl) {
+        lines.push(`点击打开接单页：${mUrl}`);
+      }
+      const text = lines.join('\n');
+
+      if (pushType === 'pushplus') {
+        await sendPushPlus(pushTarget, title, text, 6000);
+      } else if (pushType === 'wxpusher') {
+        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, 6000);
+      } else if (pushType === 'webhook') {
+        await sendWebhookText(pushTarget, title, text, 6000);
+      } else {
+        return { ok: false, skipped: true };
+      }
+      log('INFO', `实时商户推送成功: store=${rule.TargetStoreId} event=${eventType} sn=${order.order_sn} ch=${pushType}`);
+      return { ok: true, channel: pushType };
+    } catch (err) {
+      log('WARN', `实时商户推送失败: store=${rule && rule.TargetStoreId} event=${eventType} sn=${order && order.order_sn}: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
+  }
+
   return {
     getPublicConfigView,
     updateConfig,
@@ -797,6 +873,7 @@ function createDailyReportManager(deps) {
     buildBossQueryReport,
     triggerDailyReport,
     checkSchedule,
+    notifyMerchantRealtimeEvent,
     sendFeishuAppText,
     sendWebhookText,
     sendPushPlus,

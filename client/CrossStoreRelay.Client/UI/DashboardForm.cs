@@ -187,6 +187,10 @@ namespace CrossStoreRelay.Client.UI
                 Button btnCancel = MakeButton("取消订单", Color.FromArgb(190, 18, 60));
                 btnCancel.Click += OnCancelOrderClick;
                 flow.Controls.Add(btnCancel);
+
+                Button btnRefund = MakeButton("确认已退款", Color.FromArgb(234, 88, 12));
+                btnRefund.Click += OnConfirmRefundClick;
+                flow.Controls.Add(btnRefund);
             }
 
             _btnArchive = MakeButton("归档订单", Color.FromArgb(100, 116, 139));
@@ -263,6 +267,14 @@ namespace CrossStoreRelay.Client.UI
             _orderGrid.BackgroundColor = Color.White;
             _orderGrid.BorderStyle = BorderStyle.None;
             _orderGrid.RowTemplate.Height = 32;
+            try
+            {
+                System.Reflection.PropertyInfo pi = typeof(DataGridView).GetProperty(
+                    "DoubleBuffered",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (pi != null) pi.SetValue(_orderGrid, true, null);
+            }
+            catch { }
 
             _orderGrid.Columns.Add("OrderSn", "订单号");
             _orderGrid.Columns.Add("ComputerName", "机位");
@@ -416,6 +428,8 @@ namespace CrossStoreRelay.Client.UI
         private void RefreshOrders()
         {
             string selectedSn = GetSelectedOrderSn();
+            int prevFirstRow = -1;
+            try { prevFirstRow = _orderGrid.FirstDisplayedScrollingRowIndex; } catch { }
             bool showArchived = _chkShowArchived != null && _chkShowArchived.Checked;
             List<OrderRecord> list = _ordering.GetVisibleOrders(showArchived);
             int archivedTotal = _ordering.GetArchivedCount();
@@ -423,6 +437,7 @@ namespace CrossStoreRelay.Client.UI
             {
                 _chkShowArchived.Text = "显示已归档(" + archivedTotal + ")";
             }
+            _orderGrid.SuspendLayout();
             _orderGrid.Rows.Clear();
 
             foreach (OrderRecord o in list)
@@ -444,6 +459,16 @@ namespace CrossStoreRelay.Client.UI
                     remark = (string.IsNullOrEmpty(remark) ? "" : (remark + " | ")) + "拒单:" + o.RejectReason;
                 }
                 string statusText = isArchived ? ("[已归档] " + o.GetStatusText()) : o.GetStatusText();
+                if (o.Status == OrderStatus.Rejected || o.Status == OrderStatus.Cancelled || o.RefundRequiredFen > 0)
+                {
+                    long rfFen = o.RefundRequiredFen > 0 ? o.RefundRequiredFen : o.TotalAmountFen;
+                    if (rfFen > 0)
+                    {
+                        statusText += o.RefundConfirmedAt > 0
+                            ? " [已退清]"
+                            : (" [待退¥" + (rfFen / 100.0m).ToString("0.00") + "]");
+                    }
+                }
 
                 int rowIdx = _orderGrid.Rows.Add(
                     o.OrderSn,
@@ -496,6 +521,11 @@ namespace CrossStoreRelay.Client.UI
                     row.Selected = true;
                 }
             }
+            if (prevFirstRow >= 0 && prevFirstRow < _orderGrid.Rows.Count)
+            {
+                try { _orderGrid.FirstDisplayedScrollingRowIndex = prevFirstRow; } catch { }
+            }
+            _orderGrid.ResumeLayout();
             UpdateArchiveButtonLabel();
         }
 
@@ -698,6 +728,25 @@ namespace CrossStoreRelay.Client.UI
             _lblBanner.BackColor = Color.FromArgb(204, 251, 241);
             _lblBanner.ForeColor = Color.FromArgb(17, 94, 89);
             _lblBanner.Text = "已通知前台出餐自提：" + sn;
+        }
+
+        private void OnConfirmRefundClick(object sender, EventArgs e)
+        {
+            string sn = GetSelectedOrderSn();
+            if (string.IsNullOrEmpty(sn))
+            {
+                MessageBox.Show("请先选择一条待退款订单", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string err;
+            if (!_ordering.FrontdeskConfirmRefund(sn, out err))
+            {
+                MessageBox.Show(err, "无法核销退款", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            _lblBanner.BackColor = Color.FromArgb(220, 252, 231);
+            _lblBanner.ForeColor = Color.FromArgb(20, 83, 45);
+            _lblBanner.Text = "已核销顾客退款：" + sn;
         }
 
         private void OnResendClick(object sender, EventArgs e)

@@ -14,15 +14,33 @@ if [ ! -d "$DATA_DIR" ]; then
 fi
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-FILES=()
-[ -f "${DATA_DIR}/orders.jsonl" ] && FILES+=("orders.jsonl")
-[ -f "${DATA_DIR}/rules.json" ] && FILES+=("rules.json")
+DATA_ITEMS=()
+for name in orders.jsonl rules.json config.json report_config.json daily_report_state.json ai_config.json settlements.json; do
+  if [ -f "${DATA_DIR}/${name}" ]; then
+    DATA_ITEMS+=("${name}")
+  fi
+done
+for arch in "${DATA_DIR}"/orders_archive_*.jsonl; do
+  if [ -f "$arch" ]; then
+    DATA_ITEMS+=("$(basename "$arch")")
+  fi
+done
 
-if [ ${#FILES[@]} -eq 0 ]; then
+TAR_ARGS=()
+if [ ${#DATA_ITEMS[@]} -gt 0 ]; then
+  TAR_ARGS+=("-C" "$DATA_DIR" "${DATA_ITEMS[@]}")
+fi
+if [ -f "${APP_DIR}/config.json" ]; then
+  TAR_ARGS+=("-C" "$APP_DIR" "config.json")
+fi
+
+if [ ${#TAR_ARGS[@]} -eq 0 ]; then
   echo "暂无可备份的数据文件"
   exit 0
 fi
 
-tar -czf "${BACKUP_DIR}/relay-data-${STAMP}.tar.gz" -C "$DATA_DIR" "${FILES[@]}"
+ARCHIVE_FILE="${BACKUP_DIR}/relay-data-${STAMP}.tar.gz"
+tar -czf "$ARCHIVE_FILE" "${TAR_ARGS[@]}"
+chmod 600 "$ARCHIVE_FILE"
 find "$BACKUP_DIR" -name 'relay-data-*.tar.gz' -mtime +"$RETAIN_DAYS" -delete
-echo "备份完成: ${BACKUP_DIR}/relay-data-${STAMP}.tar.gz"
+echo "备份完成: ${ARCHIVE_FILE}"
