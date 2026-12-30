@@ -200,7 +200,7 @@ namespace CrossStoreRelay.Client.Models
             List<string> parts = new List<string>();
             foreach (OrderItem item in Items)
             {
-                parts.Add(string.Format(CultureInfo.InvariantCulture, "{0}x{1}", item.Name, item.Amount));
+                parts.Add((item.Name ?? "") + "x" + item.Amount.ToString(CultureInfo.InvariantCulture));
             }
             return string.Join("、", parts.ToArray());
         }
