@@ -3347,6 +3347,127 @@ async function handleAdminApi(req, res, reqUrl) {
     return;
   }
 
+  // 老板后台专属一键联调测试推单接口（仅管理员可调用）
+  if (p === '/api/admin/test-order' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      let targetStoreId = String(body.target_store_id || '').trim();
+      if (!targetStoreId && currentRules.length === 1) {
+        targetStoreId = currentRules[0].TargetStoreId;
+      }
+      const targetRule = currentRules.find((r) => r.TargetStoreId === targetStoreId);
+      if (!targetRule) {
+        sendJsonResponse(res, 400, { ok: false, error: '未找到目标合作商户，请先在规则中配置' });
+        return;
+      }
+      const nowSec = unixNow();
+      const pauseState = getMerchantPauseState(targetRule, nowSec);
+      if (pauseState.paused) {
+        sendJsonResponse(res, 400, { ok: false, error: '目标商户当前处于暂停接单状态，请先恢复接单后再测试' });
+        return;
+      }
+      let sourceStoreId = '';
+      for (const client of clients.values()) {
+        if (client.authenticated && client.role === 'frontdesk' && client.storeId) {
+          sourceStoreId = client.storeId;
+          break;
+        }
+      }
+      if (!sourceStoreId && Array.isArray(config.stores)) {
+        const ruleIds = new Set(currentRules.map((r) => r.TargetStoreId));
+        sourceStoreId = config.stores.find((sid) => !ruleIds.has(sid)) || '';
+      }
+      if (!sourceStoreId) sourceStoreId = 'admin_test';
+
+      const computerName = String(body.computer_name || '测试机位').trim().slice(0, 20) || '测试机位';
+      const itemName = String(body.item_name || '联调测试单(勿做)').trim().slice(0, 40) || '联调测试单(勿做)';
+      const remark = String(body.remark || '老板后台联调测试单，请勿制作，测完可拒单或冲正取消').trim().slice(0, 80);
+      const orderSn = 'TEST_' + nowSec + '_' + crypto.randomBytes(2).toString('hex');
+      const snapshot = buildCommissionSnapshot(targetStoreId, targetRule.MerchantName, nowSec);
+      const normalizedPayload = Object.assign({
+        order_sn: orderSn,
+        parent_order_sn: '',
+        split_index: 0,
+        split_total: 0,
+        source_store_id: sourceStoreId,
+        target_store_id: targetStoreId,
+        merchant_name: snapshot.merchant_name_snapshot,
+        computer_name: computerName,
+        sale_channel: 1,
+        items: [
+          {
+            goods_id: 'test_001',
+            name: itemName,
+            category_id: (Array.isArray(targetRule.MatchCategoryIds) && targetRule.MatchCategoryIds[0]) || 0,
+            category_name: '联调测试',
+            amount: 1,
+            unit_price_fen: 1,
+            cost_price_fen_snapshot: 1
+          }
+        ],
+        total_amount_fen: 1,
+        remark: remark,
+        status: 'Pending',
+        reject_reason: '',
+        cancel_reason: '',
+        cancelled_at: 0,
+        was_accepted: false,
+        created_at: nowSec,
+        updated_at: nowSec,
+        estimated_prep_minutes: Number(targetRule.ShortPrepMinutes || 10),
+        ready_at: 0,
+        refund_required_fen: 0,
+        refund_confirmed_at: 0,
+        is_test: true
+      }, snapshot);
+
+      const entry = {
+        data: normalizedPayload,
+        sourceStoreId: sourceStoreId,
+        targetStoreId: targetStoreId,
+        status: 'Pending',
+        updatedAt: nowSec
+      };
+      upsertOrderCache(orderSn, entry);
+      appendOrderJournal(entry);
+
+      const forwardMsg = buildEnvelope('order_new', normalizedPayload, {
+        store_id: sourceStoreId,
+        source_store_id: sourceStoreId,
+        target_store_id: targetStoreId,
+        role: 'frontdesk'
+      });
+
+      let delivered = 0;
+      for (const client of clients.values()) {
+        if (!client.authenticated) continue;
+        const isTargetMerchant = client.storeId === targetStoreId && (client.role === 'merchant' || client.role === 'viewer');
+        const isPeerFrontdesk = sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer');
+        if (isTargetMerchant) {
+          if (sendJson(client, forwardMsg) && client.role === 'merchant') delivered++;
+        } else if (isPeerFrontdesk) {
+          sendJson(client, forwardMsg);
+        }
+      }
+
+      log('INFO', `老板后台发送联调测试单: sn=${orderSn} -> ${targetStoreId} 送达商户数=${delivered}`);
+      sendJsonResponse(res, 200, {
+        ok: true,
+        order_sn: orderSn,
+        target_store_id: targetStoreId,
+        merchant_name: targetRule.MerchantName || targetStoreId,
+        delivered_count: delivered,
+        total_amount_fen: 1,
+        message: delivered > 0
+          ? `测试单已实时送达 ${delivered} 台商户端`
+          : '测试单已发送（目标商户当前无在线终端，上线后将自动同步）'
+      });
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   // 月度结清封账登记查询与更新
   if (p === '/api/admin/settlements' && req.method === 'GET') {
     const monthFilter = (reqUrl.searchParams.get('month') || '').trim();

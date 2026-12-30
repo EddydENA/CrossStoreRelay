@@ -295,7 +295,10 @@
       <div class="panel">
         <div class="panel-head">
           <h2>在线设备</h2>
-          <button class="btn btn-gray btn-sm" id="btnRefreshOverview">立即刷新</button>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-sm" style="background:#ea580c;" id="btnSendTestOrder">发送测试单</button>
+            <button class="btn btn-gray btn-sm" id="btnRefreshOverview">立即刷新</button>
+          </div>
         </div>
         <table>
           <thead>
@@ -994,6 +997,7 @@
             html += '<button class="btn btn-gray btn-sm" onclick="window.__testMerchantReport(\'' + esc(r.TargetStoreId) + '\')">测试日报</button>';
           }
           var disCount = Array.isArray(r.DisabledItems) ? r.DisabledItems.length : 0;
+          html += '<button class="btn btn-sm" style="background:#ea580c;" onclick="window.__sendTestOrder(\'' + escJsAttr(r.TargetStoreId) + '\', \'' + escJsAttr(r.MerchantName || r.TargetStoreId) + '\')">发送测试单</button>';
           html += '<button class="btn btn-sm" style="background:' + (disCount > 0 ? '#b91c1c' : '#0f766e') + ';" onclick="window.__openDishToggle(' + i + ')">菜品上下架' + (disCount > 0 ? ' (' + disCount + ')' : '') + '</button>';
           html += '<button class="btn btn-sm" onclick="window.__editRule(' + i + ')">编辑</button>';
           html += '<button class="btn btn-red btn-sm" onclick="window.__deleteRule(' + i + ')">删除</button>';
@@ -1504,6 +1508,65 @@
           loadOrders(false);
         }
       };
+      window.__sendTestOrder = function (targetStoreId, merchantName) {
+        function doSend(sid, mName) {
+          if (!confirm('确定向【' + mName + '】发送一笔 ¥0.01 联调测试单吗？\n\n用途：测试商户端弹窗、语音播报与小票机打印。\n测试完成后商户点「拒单」或在「月度对账」点「冲正取消」即不计入营业额。')) return;
+          apiFetch('/api/admin/test-order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target_store_id: sid })
+          }).then(function (res) {
+            toast('已发送测试单 ' + res.order_sn + '（' + res.message + '）');
+            loadOverview();
+            if (document.getElementById('tab-orders').classList.contains('active')) {
+              loadOrders(false);
+            }
+          }).catch(function (err) {
+            alert('发送测试单失败：' + err.message);
+          });
+        }
+        if (targetStoreId) {
+          doSend(targetStoreId, merchantName || targetStoreId);
+          return;
+        }
+        var ensureRules = rulesState.length > 0
+          ? Promise.resolve(rulesState)
+          : apiFetch('/api/admin/rules').then(function (data) {
+              rulesState = Array.isArray(data.merchant_routes) ? data.merchant_routes : [];
+              renderRules();
+              return rulesState;
+            });
+        ensureRules.then(function (list) {
+          if (!list || list.length === 0) {
+            alert('暂未配置合作商户，请先在「合作商户与菜品规则」中新增商户');
+            return;
+          }
+          if (list.length === 1) {
+            doSend(list[0].TargetStoreId, list[0].MerchantName || list[0].TargetStoreId);
+            return;
+          }
+          var lines = list.map(function (r, idx) {
+            return (idx + 1) + '. ' + (r.MerchantName || r.TargetStoreId) + ' (' + r.TargetStoreId + ')';
+          }).join('\n');
+          var picked = prompt('请选择要发送测试单的合作商户（输入编号或商户 ID）：\n' + lines, '1');
+          if (picked === null) return;
+          var s = picked.trim();
+          var idxNum = parseInt(s, 10);
+          var chosen = (/^\d+$/.test(s) && idxNum >= 1 && idxNum <= list.length)
+            ? list[idxNum - 1]
+            : list.find(function (r) { return r.TargetStoreId === s; });
+          if (!chosen) {
+            alert('未匹配到该合作商户：' + s);
+            return;
+          }
+          doSend(chosen.TargetStoreId, chosen.MerchantName || chosen.TargetStoreId);
+        }).catch(function () {});
+      };
+      var btnSendTestOrder = document.getElementById('btnSendTestOrder');
+      if (btnSendTestOrder) {
+        btnSendTestOrder.onclick = function () { window.__sendTestOrder('', ''); };
+      }
+
       window.__adminCancelOrder = function (sn) {
         var reason = prompt('老板冲正取消订单 ' + sn + '\n请输入取消原因：', '老板后台冲正取消');
         if (reason === null) return;
