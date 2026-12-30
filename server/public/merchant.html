@@ -250,6 +250,7 @@
   <div class="nav-tabs">
     <div class="nav-tab active" data-tab="live">实时接单</div>
     <div class="nav-tab" data-tab="report">月度对账与抽成结算</div>
+    <div class="nav-tab" data-tab="settings">交接班与设置</div>
   </div>
 
   <div id="cancelAlertBanner" style="display:none;background:#991b1b;color:#fff;padding:12px 16px;font-weight:bold;font-size:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -276,6 +277,7 @@
       <label style="border-left:1px solid #fdba74;padding-left:10px;"><input id="chkOrderReady" type="checkbox" /> 启用「已出餐」通知</label>
       <label><input id="chkTtsVoice" type="checkbox" /> 语音播报(TTS)</label>
       <label><input id="chkWakeLock" type="checkbox" /> 屏幕常亮防锁屏</label>
+      <label style="border-left:1px solid #fdba74;padding-left:10px;" title="开启后新订单到来时云端立即自动接单；若缺料，3 分钟内可撤回拒单"><input id="chkServerAutoAcceptLive" type="checkbox" /> 云端自动接单</label>
       <button type="button" id="btnPauseToggle" class="btn btn-sm" style="background:#dc2626;color:#fff;font-weight:bold;">暂停/拒绝接单</button>
       <span id="audioHint" style="color:#b45309;">首次打开请点左侧开启声音</span>
     </div>
@@ -389,11 +391,73 @@
               <th>菜品明细（含口味）</th>
               <th>金额(元)</th>
               <th>状态</th>
+              <th>经手人</th>
               <th>备注 / 拒单或取消原因</th>
             </tr>
           </thead>
           <tbody id="rptOrdersBody">
-            <tr><td colspan="7" style="text-align:center;color:#64748b;">暂无订单记录</td></tr>
+            <tr><td colspan="8" style="text-align:center;color:#64748b;">暂无订单记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 3：交接班记录与老板自主设置 -->
+  <div class="tab-pane" id="tab-settings">
+    <div class="container">
+      <div class="panel">
+        <h2>接单控制与微信通知设置（老板专属）</h2>
+        <div style="display:flex;flex-direction:column;gap:12px;font-size:14px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="chkSettingServerAutoAccept" style="width:17px;height:17px;" />
+            <span><b>云端自动接单</b>（开启后新订单到来即自动接单；3 分钟内仍可撤回拒单通知前台退款。员工端也可同步切换）</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="chkSettingNotifyOwnerShift" style="width:17px;height:17px;" />
+            <span><b>员工交接班小单推送到我微信</b>（默认关闭，不打扰老板；勾选后每次员工换班都会抄送一份接单笔数与原价汇总给你）</span>
+          </label>
+          <div>
+            <button type="button" class="btn btn-green" id="btnSaveMerchantSettings">保存以上设置</button>
+            <span id="merchantSettingsTip" style="font-size:12px;color:#16a34a;margin-left:10px;"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>前台员工独立接单入口（与老板账单彻底隔离）</h2>
+        <div style="font-size:12px;color:#475569;margin-bottom:10px;line-height:1.6;">
+          员工端 <code>/staff</code> <b>仅显示今日订单与本班原价流水</b>，绝不展示抽成比例、实结金额与历史月账；平时员工可关闭网页，来新单由微信提醒。<br/>
+          若员工离职，点右侧「重置员工密钥」，旧员工链接与已打开页面会立刻失效，老板自己的密钥与对账链接不受影响。
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input type="text" id="inpStaffUrlView" readonly style="flex:1;min-width:240px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-size:12px;" placeholder="连接后自动加载员工专属链接" />
+          <button type="button" class="btn btn-sm" id="btnCopyStaffUrl">复制员工链接</button>
+          <button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;" id="btnResetStaffToken">重置员工密钥</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">员工交接班记录</h2>
+          <button type="button" class="btn btn-disconnect btn-sm" id="btnRefreshShifts">刷新记录</button>
+        </div>
+        <div id="curShiftBanner" style="font-size:13px;color:#0f172a;background:#eff6ff;border:1px solid #bfdbfe;padding:8px 12px;border-radius:6px;margin-bottom:10px;">
+          当前当班：暂无打卡记录
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>班次时段</th>
+              <th>交班人 → 接班人</th>
+              <th>接单笔数</th>
+              <th>原价合计(元)</th>
+              <th>拒/取消</th>
+              <th>交班提醒</th>
+            </tr>
+          </thead>
+          <tbody id="shiftHistoryBody">
+            <tr><td colspan="6" style="text-align:center;color:#64748b;">暂无交接班记录</td></tr>
           </tbody>
         </table>
       </div>
@@ -647,6 +711,7 @@
           for (var k = 0; k < panes.length; k++) panes[k].classList.remove('active');
           document.getElementById('tab-' + target).classList.add('active');
           if (target === 'report') loadReport();
+          if (target === 'settings') { loadMerchantSettings(); loadMerchantShifts(); }
         };
       }
 
@@ -851,7 +916,7 @@
           var ordBody = document.getElementById('rptOrdersBody');
           var list = data.orders || [];
           if (list.length === 0) {
-            ordBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单记录</td></tr>';
+            ordBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#64748b;">当前筛选条件下暂无订单记录</td></tr>';
           } else {
             var stMap = { Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消', Pending: '待接单', Timeout: '超时' };
             ordBody.innerHTML = list.map(function (o) {
@@ -864,6 +929,10 @@
               } else if (o.reject_reason) {
                 remarkText += (remarkText ? ' | ' : '') + '<b style="color:#dc2626;">拒单:' + escapeHtml(o.reject_reason) + '</b>';
               }
+              var handlerText = escapeHtml(o.handled_by || '-');
+              if (o.pos_recorded) {
+                handlerText += '<div style="font-size:11px;color:#15803d;">已录收银</div>';
+              }
               return '<tr>' +
                 '<td style="white-space:nowrap;">' + escapeHtml(fmtTime(o.created_at)) + '</td>' +
                 '<td>' + escapeHtml(o.order_sn) + '</td>' +
@@ -871,6 +940,7 @@
                 '<td>' + itemsText + '</td>' +
                 '<td><b>' + ((Number(o.total_amount_fen || 0)) / 100).toFixed(2) + '</b></td>' +
                 '<td><span class="badge badge-' + escapeHtml(o.status) + '">' + escapeHtml(stMap[o.status] || o.status) + '</span></td>' +
+                '<td style="font-size:12px;">' + handlerText + '</td>' +
                 '<td>' + (remarkText || '-') + '</td>' +
                 '</tr>';
             }).join('');
@@ -1286,7 +1356,7 @@
         saveConfig();
 
         var sep = base.indexOf('?') >= 0 ? '&' : '?';
-        var url = base + sep + 'token=' + encodeURIComponent(token) + '&store_id=' + encodeURIComponent(storeId) + '&role=merchant';
+        var url = base + sep + 'token=' + encodeURIComponent(token) + '&store_id=' + encodeURIComponent(storeId) + '&role=merchant&client_kind=web';
 
         if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
           try { ws.close(); } catch (e) {}
@@ -1319,7 +1389,9 @@
               setBadge('在线 (' + storeId + ')', true);
               if (msg.payload && msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
               if (msg.payload && msg.payload.pause_state) applyPauseState(msg.payload.pause_state);
+              if (msg.payload && msg.payload.server_auto_accept !== undefined) syncServerAutoAcceptUi(Boolean(msg.payload.server_auto_accept));
               loadReport();
+              loadMerchantSettings();
             } else if (msg.type === 'merchant_profile_sync' && msg.payload) {
               if (msg.payload.merchant_name) {
                 pageTitle.textContent = msg.payload.merchant_name + ' — 合作商户接单与对账控制台';
@@ -1327,6 +1399,9 @@
               }
               if (msg.payload.delivery_method) setDeliveryMethod(msg.payload.delivery_method);
               if (msg.payload.pause_state) applyPauseState(msg.payload.pause_state);
+              if (msg.payload.server_auto_accept !== undefined) syncServerAutoAcceptUi(Boolean(msg.payload.server_auto_accept));
+            } else if (msg.type === 'shift_updated') {
+              loadMerchantShifts();
             } else if (msg.type === 'merchant_pause_ack' && msg.payload && msg.payload.pause_state) {
               applyPauseState(msg.payload.pause_state);
             } else if (msg.type === 'auth_error') {
@@ -1472,6 +1547,125 @@
       // 暂停/拒绝接单设置（定时按分钟/小时 或 完全拒绝直至手动恢复）
       var pauseState = { paused: false, mode: '', until: 0, reason: '', label: '正常接单' };
       var pauseBadgeEl = document.getElementById('pauseBadge');
+
+      function merchantApiCreds() {
+        return {
+          storeId: storeIdEl.value.trim(),
+          token: tokenEl.value.trim()
+        };
+      }
+      function syncServerAutoAcceptUi(val) {
+        var c1 = document.getElementById('chkServerAutoAcceptLive');
+        var c2 = document.getElementById('chkSettingServerAutoAccept');
+        if (c1) c1.checked = Boolean(val);
+        if (c2) c2.checked = Boolean(val);
+      }
+      function loadMerchantSettings() {
+        var creds = merchantApiCreds();
+        if (!creds.storeId || !creds.token) return;
+        fetch('/api/merchant/settings?store_id=' + encodeURIComponent(creds.storeId), {
+          headers: { 'X-Auth-Token': creds.token }
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j || !j.ok) return;
+          syncServerAutoAcceptUi(Boolean(j.server_auto_accept));
+          var cn = document.getElementById('chkSettingNotifyOwnerShift');
+          if (cn) cn.checked = Boolean(j.notify_owner_on_shift);
+          var su = document.getElementById('inpStaffUrlView');
+          if (su) su.value = j.staff_url || '尚未生成员工密钥，点击右侧「重置员工密钥」生成';
+        }).catch(function () {});
+      }
+      function saveMerchantSettings(patch, showTip) {
+        var creds = merchantApiCreds();
+        if (!creds.storeId || !creds.token) { alert('请先填写商户编号与密钥并连接'); return; }
+        fetch('/api/merchant/settings?store_id=' + encodeURIComponent(creds.storeId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': creds.token },
+          body: JSON.stringify(patch)
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j || !j.ok) { alert((j && j.error) || '保存失败'); return; }
+          syncServerAutoAcceptUi(Boolean(j.server_auto_accept));
+          var cn = document.getElementById('chkSettingNotifyOwnerShift');
+          if (cn) cn.checked = Boolean(j.notify_owner_on_shift);
+          var su = document.getElementById('inpStaffUrlView');
+          if (su && j.staff_url) su.value = j.staff_url;
+          var tip = document.getElementById('merchantSettingsTip');
+          if (tip && showTip) {
+            tip.textContent = showTip;
+            setTimeout(function () { tip.textContent = ''; }, 3000);
+          }
+        }).catch(function (err) { alert('保存异常：' + err.message); });
+      }
+      function loadMerchantShifts() {
+        var creds = merchantApiCreds();
+        if (!creds.storeId || !creds.token) return;
+        fetch('/api/merchant/shifts?store_id=' + encodeURIComponent(creds.storeId), {
+          headers: { 'X-Auth-Token': creds.token }
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j || !j.ok) return;
+          var banner = document.getElementById('curShiftBanner');
+          if (j.shift_current && j.shift_current.staff_name) {
+            var st = j.shift_current.stats || {};
+            banner.innerHTML = '当前当班：<b>' + escapeHtml(j.shift_current.staff_name) + '</b>（' + escapeHtml(fmtTime(j.shift_current.started_at)) + ' 上班）｜ 本班已接 <b>' + (st.accepted_count || 0) + '</b> 笔 / 原价 ¥' + escapeHtml(st.gross_yuan || '0.00') + (st.unrecorded_pos_count ? '｜<span style="color:#b45309;font-weight:bold;">未录收银 ' + st.unrecorded_pos_count + ' 笔</span>' : '');
+          } else {
+            banner.textContent = '当前当班：暂无打卡记录（员工在微信点「我来接班」即可开始记班）';
+          }
+          var tb = document.getElementById('shiftHistoryBody');
+          var list = j.history || [];
+          if (list.length === 0) {
+            tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无交接班记录</td></tr>';
+            return;
+          }
+          tb.innerHTML = list.map(function (h) {
+            var warn = [];
+            if (h.pending_count > 0) warn.push('未接 ' + h.pending_count + ' 笔');
+            if (h.unrecorded_pos_count > 0) warn.push('未录收银 ' + h.unrecorded_pos_count + ' 笔');
+            return '<tr>' +
+              '<td style="white-space:nowrap;font-size:12px;">' + escapeHtml(fmtTime(h.started_at)) + ' ~ ' + escapeHtml(fmtTime(h.ended_at)) + '</td>' +
+              '<td><b>' + escapeHtml(h.staff_name) + '</b> → <b>' + escapeHtml(h.next_staff_name || '-') + '</b></td>' +
+              '<td>' + escapeHtml(h.accepted_count || 0) + ' 笔</td>' +
+              '<td>¥' + escapeHtml(h.gross_yuan || '0.00') + '</td>' +
+              '<td>' + escapeHtml((h.rejected_count || 0) + (h.cancelled_count || 0)) + ' 笔</td>' +
+              '<td style="font-size:12px;color:' + (warn.length ? '#dc2626' : '#16a34a') + ';">' + (warn.length ? escapeHtml(warn.join('、')) : '已交清') + '</td>' +
+              '</tr>';
+          }).join('');
+        }).catch(function () {});
+      }
+      var chkLiveAuto = document.getElementById('chkServerAutoAcceptLive');
+      if (chkLiveAuto) {
+        chkLiveAuto.onchange = function () {
+          saveMerchantSettings({ server_auto_accept: this.checked }, this.checked ? '已开启云端自动接单' : '已关闭云端自动接单');
+        };
+      }
+      var btnSaveSet = document.getElementById('btnSaveMerchantSettings');
+      if (btnSaveSet) {
+        btnSaveSet.onclick = function () {
+          saveMerchantSettings({
+            server_auto_accept: document.getElementById('chkSettingServerAutoAccept').checked,
+            notify_owner_on_shift: document.getElementById('chkSettingNotifyOwnerShift').checked
+          }, '设置已保存并实时生效！');
+        };
+      }
+      var btnCopyStaff = document.getElementById('btnCopyStaffUrl');
+      if (btnCopyStaff) {
+        btnCopyStaff.onclick = function () {
+          var v = document.getElementById('inpStaffUrlView').value.trim();
+          if (!v || v.indexOf('http') !== 0) { alert('请先点「重置员工密钥」生成链接'); return; }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(v).then(function () { alert('已复制员工专属接单链接'); });
+          } else {
+            prompt('请手动复制员工专属接单链接：', v);
+          }
+        };
+      }
+      var btnResetStaff = document.getElementById('btnResetStaffToken');
+      if (btnResetStaff) {
+        btnResetStaff.onclick = function () {
+          if (!confirm('重置员工密钥后，旧员工手机里的接单链接将立刻失效（老板自己的密钥和对账链接不受影响）。确定重置吗？')) return;
+          saveMerchantSettings({ reset_staff_token: true }, '已重置员工密钥，旧链接已失效！');
+        };
+      }
+      var btnRefShifts = document.getElementById('btnRefreshShifts');
+      if (btnRefShifts) btnRefShifts.onclick = loadMerchantShifts;
       var btnPauseToggle = document.getElementById('btnPauseToggle');
       var pauseModal = document.getElementById('pauseModal');
       var pauseReasonPreset = document.getElementById('pauseReasonPreset');

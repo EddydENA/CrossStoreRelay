@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>前台员工接单工作台</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --primary: #ea580c;
+      --green: #16a34a;
+      --red: #dc2626;
+      --blue: #2563eb;
+      --amber: #d97706;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: 36px;
+      -webkit-tap-highlight-color: transparent;
+    }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #fff;
+      padding: 12px 14px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+    }
+    .hdr-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    header h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #334155;
+      color: #e2e8f0;
+    }
+    .badge.online { background: #166534; color: #dcfce7; }
+    .badge.offline { background: #991b1b; color: #fee2e2; }
+    .badge.paused { background: #dc2626; color: #fff; }
+    .badge.open { background: #15803d; color: #dcfce7; }
+
+    .shift-bar {
+      margin-top: 10px;
+      background: rgba(255,255,255,0.1);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .ctrl-bar {
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 12px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: opacity 0.15s;
+    }
+    .btn:active { opacity: 0.8; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-green { background: var(--green); color: #fff; }
+    .btn-red { background: var(--red); color: #fff; }
+    .btn-blue { background: var(--blue); color: #fff; }
+    .btn-amber { background: var(--amber); color: #fff; }
+    .btn-ghost { background: #e2e8f0; color: #1e293b; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .btn-lg { padding: 11px 16px; font-size: 15px; border-radius: 10px; flex: 1; }
+
+    .tabs {
+      display: flex;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      padding: 0 12px;
+    }
+    .tab {
+      flex: 1;
+      text-align: center;
+      padding: 11px 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+      border-bottom: 3px solid transparent;
+      cursor: pointer;
+    }
+    .tab.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+    }
+    .pane { display: none; padding: 12px; max-width: 780px; margin: 0 auto; }
+    .pane.active { display: block; }
+
+    .auth-card {
+      max-width: 420px;
+      margin: 28px auto;
+      background: #fff;
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 6px 24px rgba(15,23,42,0.08);
+    }
+    .auth-card h2 { font-size: 17px; margin-bottom: 8px; }
+    .auth-card p { font-size: 13px; color: var(--muted); margin-bottom: 14px; line-height: 1.5; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: #475569; font-weight: 600; margin-bottom: 5px; }
+    .field input, .field select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (min-width: 560px) { .kpi-grid { grid-template-columns: repeat(4, 1fr); } }
+    .kpi {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .kpi-val { font-size: 21px; font-weight: 700; color: var(--text); }
+    .kpi-val.warn { color: var(--amber); }
+    .kpi-val.ok { color: var(--green); }
+
+    .order-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-left: 5px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 13px;
+      margin-bottom: 10px;
+      box-shadow: 0 2px 6px rgba(15,23,42,0.04);
+    }
+    .order-card.pending {
+      border-left-color: var(--amber);
+      background: #fffbeb;
+      box-shadow: 0 4px 12px rgba(217,119,6,0.14);
+    }
+    .order-card.accepted { border-left-color: var(--green); }
+    .order-card.rejected, .order-card.cancelled { border-left-color: var(--red); opacity: 0.85; }
+    .order-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .short-no {
+      display: inline-block;
+      background: #0f172a;
+      color: #fff;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 14px;
+      margin-right: 6px;
+    }
+    .seat { font-size: 15px; font-weight: 700; color: #1e293b; }
+    .price { font-size: 16px; font-weight: 700; color: var(--primary); }
+    .items-box {
+      background: rgba(255,255,255,0.8);
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 14px;
+      line-height: 1.55;
+      margin-bottom: 8px;
+    }
+    .order-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .order-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pos-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #475569;
+    }
+    .pos-toggle.checked {
+      background: #dcfce7;
+      border-color: #86efac;
+      color: #166534;
+    }
+    .status-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .st-pending { background: #fef3c7; color: #92400e; }
+    .st-accepted { background: #dcfce7; color: #166534; }
+    .st-rejected { background: #fee2e2; color: #991b1b; }
+    .st-cancelled { background: #f1f5f9; color: #475569; }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 40px 16px;
+      background: #fff;
+      border-radius: 12px;
+      border: 1px dashed #cbd5e1;
+      font-size: 14px;
+    }
+    .banner {
+      display: none;
+      background: #fef2f2;
+      color: #991b1b;
+      border-bottom: 1px solid #fecaca;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: center;
+    }
+    .hint-note {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      margin-bottom: 12px;
+    }
+
+    /* 弹窗 */
+    .modal-mask {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15,23,42,0.55);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-mask.show { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 390px;
+      background: #fff;
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+    }
+    .modal h3 { font-size: 16px; margin-bottom: 10px; }
+    .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .chip {
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15,23,42,0.92);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      z-index: 300;
+      display: none;
+      max-width: 90vw;
+      text-align: center;
+    }
+    .switch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: #f1f5f9;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .switch-pill input { width: 15px; height: 15px; accent-color: var(--green); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hdr-top">
+      <h1 id="pageTitle">前台员工接单工作台</h1>
+      <div class="badges">
+        <span id="pauseBadge" class="badge open">正常接单</span>
+        <span id="connBadge" class="badge offline">未连接</span>
+      </div>
+    </div>
+    <div class="shift-bar" id="shiftBar" style="display:none;">
+      <div id="shiftInfo">当前当班：尚未打卡</div>
+      <button type="button" class="btn btn-primary btn-sm" id="btnOpenShiftModal">我来接班</button>
+    </div>
+  </header>
+
+  <div id="cancelBanner" class="banner"></div>
+
+  <!-- 登录卡片（未携带免密链接或校验失败时显示） -->
+  <div id="authSection" class="auth-card" style="display:none;">
+    <h2>登录员工接单页</h2>
+    <p>请输入门店编号与员工专属密钥（或直接从微信订单通知中的免密链接点进来，无需手动输入）。</p>
+    <div class="field">
+      <label>门店编号（store_id）</label>
+      <input id="inpStoreId" placeholder="例如：naicha" />
+    </div>
+    <div class="field">
+      <label>员工专属密钥</label>
+      <input id="inpToken" type="password" placeholder="stf_..." />
+    </div>
+    <button type="button" class="btn btn-primary btn-lg" style="width:100%;" id="btnLogin">进入接单工作台</button>
+    <p id="authErr" style="color:#dc2626;margin-top:10px;margin-bottom:0;font-size:12px;"></p>
+  </div>
+
+  <!-- 主工作区 -->
+  <div id="mainApp" style="display:none;">
+    <div class="ctrl-bar">
+      <button type="button" class="btn btn-red btn-sm" id="btnPauseToggle">暂停/打烊</button>
+      <label class="switch-pill" title="开启后新订单到来时云端立即自动接单；若缺料，3 分钟内可撤回拒单">
+        <input type="checkbox" id="chkServerAutoAccept" />
+        <span>自动接单</span>
+      </label>
+      <button type="button" class="btn btn-ghost btn-sm" id="btnAudio">开启声音</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="btnRefresh">刷新</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="btnLogout" style="margin-left:auto;">退出</button>
+    </div>
+
+    <div class="tabs">
+      <div class="tab active" data-tab="live">今日接单 <span id="tabPendingCnt"></span></div>
+      <div class="tab" data-tab="summary">本班 / 今日流水</div>
+    </div>
+
+    <div class="pane active" id="pane-live">
+      <div class="hint-note">
+        💡 <b>无需常亮挂着网页：</b>平时可直接关闭本页玩手机，来新单时会通过<b>个人微信</b>提醒；在微信回 <b>1</b> 秒接单、回 <b>0 原因</b> 拒单，或点通知蓝字回到本页操作。
+      </div>
+      <div id="orderList" class="empty">今日暂无订单</div>
+    </div>
+
+    <div class="pane" id="pane-summary">
+      <div style="font-size:12px;color:#64748b;margin-bottom:6px;font-weight:700;">📌 当前班次统计（仅含商品原价，不含任何抽成信息）</div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">本班接单</div><div class="kpi-val ok" id="kpiShiftAcc">0</div></div>
+        <div class="kpi"><div class="kpi-label">本班原价(元)</div><div class="kpi-val" id="kpiShiftGross">0.00</div></div>
+        <div class="kpi"><div class="kpi-label">本班拒/取消</div><div class="kpi-val" id="kpiShiftRej">0</div></div>
+        <div class="kpi"><div class="kpi-label">待录收银机</div><div class="kpi-val warn" id="kpiShiftUnrec">0</div></div>
+      </div>
+
+      <div style="font-size:12px;color:#64748b;margin:12px 0 6px;font-weight:700;">📅 今日全店累计（<span id="lblTodayDate">-</span>）</div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">今日接单</div><div class="kpi-val ok" id="kpiTodayAcc">0</div></div>
+        <div class="kpi"><div class="kpi-label">今日原价(元)</div><div class="kpi-val" id="kpiTodayGross">0.00</div></div>
+        <div class="kpi"><div class="kpi-label">今日拒/取消</div><div class="kpi-val" id="kpiTodayRej">0</div></div>
+        <div class="kpi"><div class="kpi-label">待录收银机</div><div class="kpi-val warn" id="kpiTodayUnrec">0</div></div>
+      </div>
+
+      <div id="summaryNote" style="font-size:12px;color:#64748b;margin-top:8px;">
+        提示：仅展示今日订单与本班原价流水；历史月账与结算明细请由店长在老板端查看。
+      </div>
+    </div>
+  </div>
+
+  <!-- 拒单弹窗 -->
+  <div class="modal-mask" id="rejectModal">
+    <div class="modal">
+      <h3 id="rejectTitle">拒单原因</h3>
+      <div class="chip-row" id="rejectChips">
+        <button type="button" class="chip" data-r="原料售罄">原料售罄</button>
+        <button type="button" class="chip" data-r="忙不过来">忙不过来</button>
+        <button type="button" class="chip" data-r="已打烊">已打烊</button>
+        <button type="button" class="chip" data-r="暂时停售">暂时停售</button>
+      </div>
+      <div class="field">
+        <input id="inpRejectReason" placeholder="填写具体原因（选填）" />
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-lg" id="btnCancelReject">取消</button>
+        <button type="button" class="btn btn-red btn-lg" id="btnConfirmReject">确认拒单</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 暂停/定时停单弹窗 -->
+  <div class="modal-mask" id="pauseModal">
+    <div class="modal">
+      <h3>暂停接单 / 打烊设置</h3>
+      <div class="chip-row" id="pauseChips">
+        <button type="button" class="chip active" data-mode="timed" data-mins="15">停 15 分钟</button>
+        <button type="button" class="chip" data-mode="timed" data-mins="30">停 30 分钟</button>
+        <button type="button" class="chip" data-mode="timed" data-mins="60">停 1 小时</button>
+        <button type="button" class="chip" data-mode="manual" data-mins="0">打烊/手动停单</button>
+      </div>
+      <div class="field">
+        <label>提示原因（会显示给网吧前台）</label>
+        <input id="inpPauseReason" value="高峰期繁忙，暂不接单" />
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-lg" id="btnCancelPause">取消</button>
+        <button type="button" class="btn btn-red btn-lg" id="btnConfirmPause">立即暂停</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 接班弹窗 -->
+  <div class="modal-mask" id="shiftModal">
+    <div class="modal">
+      <h3>交接班 · 我来接班</h3>
+      <p style="font-size:12px;color:#64748b;margin-bottom:10px;line-height:1.5;">
+        确认接班后，系统会自动汇总上一班次交班小单，并把后续新订单微信提醒切换给你。
+      </p>
+      <div class="chip-row" id="staffChips"></div>
+      <div class="field">
+        <label>接班员工姓名</label>
+        <input id="inpShiftName" placeholder="选择上方名字或手动输入" />
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-lg" id="btnCancelShift">取消</button>
+        <button type="button" class="btn btn-primary btn-lg" id="btnConfirmShift">确认接班</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      var qs = new URLSearchParams(window.location.search);
+      var state = {
+        storeId: (qs.get('store_id') || qs.get('store') || localStorage.getItem('csr_staff_store') || '').trim(),
+        shortToken: (qs.get('st') || '').trim(),
+        token: (qs.get('token') || localStorage.getItem('csr_staff_token') || '').trim(),
+        merchantName: '',
+        viewerStaffName: '',
+        orders: [],
+        staffMembers: [],
+        shiftCurrent: null,
+        shiftStats: null,
+        todaySummary: null,
+        todayStr: '',
+        pauseState: { paused: false, label: '正常接单' },
+        serverAutoAccept: false,
+        audioEnabled: false,
+        ws: null,
+        reconnectTimer: null,
+        manualClose: false,
+        rejectSn: '',
+        pausePickMode: 'timed',
+        pausePickMins: 15
+      };
+
+      function $(id) { return document.getElementById(id); }
+      function esc(s) {
+        return String(s === null || s === undefined ? '' : s)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+      function toast(msg) {
+        var el = $('toast');
+        el.textContent = msg;
+        el.style.display = 'block';
+        clearTimeout(el._t);
+        el._t = setTimeout(function () { el.style.display = 'none'; }, 2600);
+      }
+      function fmtTime(sec) {
+        if (!sec) return '-';
+        var d = new Date(sec * 1000);
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return p(d.getHours()) + ':' + p(d.getMinutes());
+      }
+      function yuan(fen) {
+        return (Math.round(Number(fen || 0)) / 100).toFixed(2);
+      }
+      function playWav(name) {
+        if (!state.audioEnabled) return;
+        try {
+          var a = new Audio('/audio/' + name);
+          a.play().catch(function () {});
+        } catch (e) {}
+      }
+      function authHeaders() {
+        var h = { 'Content-Type': 'application/json' };
+        if (state.shortToken) h['X-Staff-Short-Token'] = state.shortToken;
+        if (state.token) h['X-Staff-Token'] = state.token;
+        return h;
+      }
+      function apiUrl(path) {
+        var u = path + '?store_id=' + encodeURIComponent(state.storeId);
+        return u;
+      }
+
+      function showAuth(errMsg) {
+        $('authSection').style.display = 'block';
+        $('mainApp').style.display = 'none';
+        $('shiftBar').style.display = 'none';
+        $('inpStoreId').value = state.storeId;
+        $('inpToken').value = state.token;
+        $('authErr').textContent = errMsg || '';
+      }
+
+      function showMain() {
+        $('authSection').style.display = 'none';
+        $('mainApp').style.display = 'block';
+        $('shiftBar').style.display = 'flex';
+      }
+
+      function renderHeader() {
+        $('pageTitle').textContent = (state.merchantName || state.storeId || '员工端') + ' · 员工接单';
+        var pb = $('pauseBadge');
+        var pBtn = $('btnPauseToggle');
+        if (state.pauseState && state.pauseState.paused) {
+          pb.className = 'badge paused';
+          pb.textContent = state.pauseState.label || '已暂停接单';
+          pBtn.textContent = '恢复接单';
+          pBtn.className = 'btn btn-green btn-sm';
+        } else {
+          pb.className = 'badge open';
+          pb.textContent = '正常接单';
+          pBtn.textContent = '暂停/打烊';
+          pBtn.className = 'btn btn-red btn-sm';
+        }
+        $('chkServerAutoAccept').checked = Boolean(state.serverAutoAccept);
+        var sb = $('shiftInfo');
+        if (state.shiftCurrent && state.shiftCurrent.staff_name) {
+          sb.innerHTML = '当前当班：<b>' + esc(state.shiftCurrent.staff_name) + '</b>（' + fmtTime(state.shiftCurrent.started_at) + ' 上班）';
+        } else {
+          sb.textContent = '当前当班：尚未打卡（点右侧接班）';
+        }
+      }
+
+      function renderSummary() {
+        var ss = state.shiftStats || { accepted_count: 0, gross_yuan: '0.00', rejected_count: 0, cancelled_count: 0, unrecorded_pos_count: 0 };
+        $('kpiShiftAcc').textContent = ss.accepted_count || 0;
+        $('kpiShiftGross').textContent = ss.gross_yuan || '0.00';
+        $('kpiShiftRej').textContent = (ss.rejected_count || 0) + (ss.cancelled_count || 0);
+        $('kpiShiftUnrec').textContent = ss.unrecorded_pos_count || 0;
+
+        var ts = state.todaySummary || { accepted_count: 0, gross_yuan: '0.00', rejected_count: 0, cancelled_count: 0, unrecorded_pos_count: 0 };
+        $('lblTodayDate').textContent = state.todayStr || '-';
+        $('kpiTodayAcc').textContent = ts.accepted_count || 0;
+        $('kpiTodayGross').textContent = ts.gross_yuan || '0.00';
+        $('kpiTodayRej').textContent = (ts.rejected_count || 0) + (ts.cancelled_count || 0);
+        $('kpiTodayUnrec').textContent = ts.unrecorded_pos_count || 0;
+      }
+
+      function renderOrders() {
+        var list = $('orderList');
+        var pendCnt = state.orders.filter(function (o) { return o.status === 'Pending'; }).length;
+        $('tabPendingCnt').textContent = pendCnt > 0 ? '(' + pendCnt + ')' : '';
+
+        if (!state.orders || state.orders.length === 0) {
+          list.className = 'empty';
+          list.innerHTML = '今日暂无订单，来单时微信会自动提醒您';
+          return;
+        }
+        list.className = '';
+        var sorted = state.orders.slice().sort(function (a, b) {
+          var pa = a.status === 'Pending' ? 0 : (a.status === 'Accepted' && !a.pos_recorded ? 1 : 2);
+          var pb = b.status === 'Pending' ? 0 : (b.status === 'Accepted' && !b.pos_recorded ? 1 : 2);
+          if (pa !== pb) return pa - pb;
+          return Number(b.created_at || 0) - Number(a.created_at || 0);
+        });
+        var nowSec = Math.floor(Date.now() / 1000);
+        var html = sorted.map(function (o) {
+          var st = o.status || 'Pending';
+          var cls = st.toLowerCase();
+          var stLabel = st === 'Pending' ? '待接单' : (st === 'Accepted' ? (o.server_auto_accepted ? '自动已接单' : '已接单') : (st === 'Rejected' ? '已拒单' : '已取消'));
+          var stCls = st === 'Pending' ? 'st-pending' : (st === 'Accepted' ? 'st-accepted' : (st === 'Rejected' ? 'st-rejected' : 'st-cancelled'));
+          var itemsHtml = (Array.isArray(o.items) ? o.items : []).map(function (it) {
+            return '<div>' + esc(it.name || '') + ' × <b>' + esc(it.amount || 1) + '</b>' + (it.spec ? ' <span style="color:#64748b;font-size:12px;">(' + esc(it.spec) + ')</span>' : '') + '</div>';
+          }).join('') || '（无明细）';
+          var canRevertAuto = st === 'Accepted' && o.server_auto_accepted && (nowSec - Number(o.auto_accepted_at || o.accepted_at || o.created_at || 0) <= 180);
+
+          var actions = '';
+          if (st === 'Pending') {
+            actions = '<button type="button" class="btn btn-green btn-lg" data-act="accept" data-sn="' + esc(o.order_sn) + '">立即接单</button>' +
+              '<button type="button" class="btn btn-red btn-lg" data-act="reject" data-sn="' + esc(o.order_sn) + '" data-no="' + esc(o.short_no || '') + '">拒单</button>';
+          } else if (st === 'Accepted') {
+            var chkCls = o.pos_recorded ? 'pos-toggle checked' : 'pos-toggle';
+            actions = '<button type="button" class="' + chkCls + '" data-act="pos" data-sn="' + esc(o.order_sn) + '" data-rec="' + (o.pos_recorded ? '1' : '0') + '">' +
+              (o.pos_recorded ? '☑ 已录收银机' : '☐ 点此标记已录收银机') + '</button>';
+            if (canRevertAuto) {
+              actions += '<button type="button" class="btn btn-amber btn-sm" data-act="reject" data-sn="' + esc(o.order_sn) + '" data-no="' + esc(o.short_no || '') + '">撤回拒单</button>';
+            }
+          } else if (st === 'Rejected' && o.reject_reason) {
+            actions = '<span style="font-size:12px;color:#991b1b;">原因：' + esc(o.reject_reason) + '</span>';
+          } else if (st === 'Cancelled') {
+            actions = '<span style="font-size:12px;color:#991b1b;">取消原因：' + esc(o.cancel_reason || '前台取消') + '</span>';
+          }
+
+          return '<div class="order-card ' + cls + '">' +
+            '<div class="order-head">' +
+              '<div>' + (o.short_no ? '<span class="short-no">#' + esc(o.short_no) + '</span>' : '') +
+              '<span class="seat">' + esc(o.computer_name || '吧台') + '</span> ' +
+              '<span class="status-pill ' + stCls + '">' + stLabel + '</span></div>' +
+              '<div class="price">¥' + yuan(o.total_amount_fen) + '</div>' +
+            '</div>' +
+            '<div class="items-box">' + itemsHtml + (o.remark ? '<div style="margin-top:4px;color:#b45309;font-size:12px;">备注：' + esc(o.remark) + '</div>' : '') + '</div>' +
+            '<div class="order-meta">' +
+              '<span>下单 ' + fmtTime(o.created_at) + '</span>' +
+              (o.handled_by ? '<span>经手：' + esc(o.handled_by) + '</span>' : '') +
+              '<span>单号 ' + esc(o.order_sn) + '</span>' +
+            '</div>' +
+            '<div class="order-actions">' + actions + '</div>' +
+          '</div>';
+        }).join('');
+        list.innerHTML = html;
+      }
+
+      function fetchToday() {
+        return fetch(apiUrl('/api/staff/today'), { headers: authHeaders() })
+          .then(function (r) { return r.json().then(function (j) { return { status: r.status, json: j }; }); })
+          .then(function (res) {
+            if (!res.json || !res.json.ok) {
+              if (res.status === 401) {
+                disconnectWs();
+                showAuth(res.json && res.json.error ? res.json.error : '员工凭据无效或已过期');
+                return false;
+              }
+              toast(res.json && res.json.error ? res.json.error : '加载失败');
+              return false;
+            }
+            var d = res.json;
+            state.merchantName = d.merchant_name || state.storeId;
+            state.viewerStaffName = d.viewer_staff_name || state.viewerStaffName;
+            state.todayStr = d.today || '';
+            state.pauseState = d.pause_state || { paused: false, label: '正常接单' };
+            state.serverAutoAccept = Boolean(d.server_auto_accept);
+            state.staffMembers = Array.isArray(d.staff_members) ? d.staff_members : [];
+            state.shiftCurrent = d.shift_current || null;
+            state.shiftStats = d.shift_stats || null;
+            state.todaySummary = d.today_summary || null;
+            state.orders = Array.isArray(d.orders) ? d.orders : [];
+            showMain();
+            renderHeader();
+            renderOrders();
+            renderSummary();
+            return true;
+          })
+          .catch(function (err) {
+            toast('网络异常：' + err.message);
+            return false;
+          });
+      }
+
+      function disconnectWs() {
+        state.manualClose = true;
+        if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+        if (state.ws) { try { state.ws.close(); } catch (e) {} state.ws = null; }
+      }
+
+      function connectWs() {
+        if (!state.storeId || (!state.token && !state.shortToken)) return;
+        state.manualClose = false;
+        if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+        if (state.ws) { try { state.ws.close(); } catch (e) {} }
+        var proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        var wsUrl = proto + '//' + window.location.host + '/ws';
+        var ws = new WebSocket(wsUrl);
+        state.ws = ws;
+        ws.onopen = function () {
+          ws.send(JSON.stringify({
+            type: 'auth',
+            store_id: state.storeId,
+            role: 'staff',
+            payload: {
+              token: state.token || '',
+              short_token: state.shortToken || '',
+              client_kind: 'web'
+            }
+          }));
+        };
+        ws.onmessage = function (ev) {
+          var msg;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          if (!msg || !msg.type) return;
+          if (msg.type === 'auth_ok') {
+            $('connBadge').className = 'badge online';
+            $('connBadge').textContent = '在线';
+            if (msg.payload && msg.payload.pause_state) state.pauseState = msg.payload.pause_state;
+            if (msg.payload && msg.payload.server_auto_accept !== undefined) state.serverAutoAccept = Boolean(msg.payload.server_auto_accept);
+            if (msg.payload && msg.payload.shift_current !== undefined) state.shiftCurrent = msg.payload.shift_current;
+            renderHeader();
+          } else if (msg.type === 'auth_error') {
+            $('connBadge').className = 'badge offline';
+            $('connBadge').textContent = '鉴权失败';
+            disconnectWs();
+            showAuth((msg.payload && msg.payload.reason) || '鉴权失败');
+          } else if (msg.type === 'order_new') {
+            playWav('new_order.wav');
+            toast('收到新订单！');
+            fetchToday();
+          } else if (msg.type === 'order_status_update' || msg.type === 'order_meta_update') {
+            fetchToday();
+          } else if (msg.type === 'order_cancel') {
+            playWav('order_cancelled.wav');
+            var b = $('cancelBanner');
+            b.textContent = '⚠ 紧急停单：' + ((msg.payload && msg.payload.computer_name) || '') + ' 订单已取消！';
+            b.style.display = 'block';
+            setTimeout(function () { b.style.display = 'none'; }, 12000);
+            fetchToday();
+          } else if (msg.type === 'merchant_profile_sync' || msg.type === 'shift_updated') {
+            fetchToday();
+          }
+        };
+        ws.onclose = function () {
+          $('connBadge').className = 'badge offline';
+          $('connBadge').textContent = '已断开';
+          if (!state.manualClose) {
+            state.reconnectTimer = setTimeout(connectWs, 3000);
+          }
+        };
+      }
+
+      // 绑定事件
+      document.querySelectorAll('.tab').forEach(function (t) {
+        t.onclick = function () {
+          document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
+          document.querySelectorAll('.pane').forEach(function (x) { x.classList.remove('active'); });
+          t.classList.add('active');
+          $('pane-' + t.getAttribute('data-tab')).classList.add('active');
+        };
+      });
+
+      $('btnLogin').onclick = function () {
+        state.storeId = $('inpStoreId').value.trim();
+        state.token = $('inpToken').value.trim();
+        state.shortToken = '';
+        if (!state.storeId || !state.token) {
+          $('authErr').textContent = '请填写门店编号与员工密钥';
+          return;
+        }
+        localStorage.setItem('csr_staff_store', state.storeId);
+        localStorage.setItem('csr_staff_token', state.token);
+        fetchToday().then(function (ok) { if (ok) connectWs(); });
+      };
+
+      $('btnLogout').onclick = function () {
+        disconnectWs();
+        localStorage.removeItem('csr_staff_token');
+        state.token = '';
+        state.shortToken = '';
+        showAuth('');
+      };
+
+      $('btnRefresh').onclick = function () { fetchToday(); toast('已刷新'); };
+      $('btnAudio').onclick = function () {
+        state.audioEnabled = !state.audioEnabled;
+        $('btnAudio').textContent = state.audioEnabled ? '声音已开' : '开启声音';
+        if (state.audioEnabled) playWav('accepted.wav');
+      };
+
+      $('orderList').onclick = function (e) {
+        var btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-act');
+        var sn = btn.getAttribute('data-sn');
+        if (act === 'accept') {
+          btn.disabled = true;
+          fetch(apiUrl('/api/staff/order-decision'), {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ order_sn: sn, status: 'Accepted' })
+          }).then(function (r) { return r.json(); }).then(function (j) {
+            if (!j.ok) toast(j.error || '接单失败');
+            else { playWav('accepted.wav'); toast('接单成功'); }
+            fetchToday();
+          }).catch(function () { toast('网络异常'); btn.disabled = false; });
+        } else if (act === 'reject') {
+          state.rejectSn = sn;
+          var no = btn.getAttribute('data-no');
+          $('rejectTitle').textContent = '拒单原因' + (no ? '（#' + no + '）' : '');
+          $('inpRejectReason').value = '';
+          $('rejectModal').classList.add('show');
+        } else if (act === 'pos') {
+          var nextRec = btn.getAttribute('data-rec') !== '1';
+          fetch(apiUrl('/api/staff/pos-recorded'), {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ order_sn: sn, recorded: nextRec })
+          }).then(function (r) { return r.json(); }).then(function (j) {
+            if (!j.ok) toast(j.error || '操作失败');
+            fetchToday();
+          });
+        }
+      };
+
+      $('rejectChips').onclick = function (e) {
+        if (!e.target.classList.contains('chip')) return;
+        $('inpRejectReason').value = e.target.getAttribute('data-r') || '';
+      };
+      $('btnCancelReject').onclick = function () { $('rejectModal').classList.remove('show'); };
+      $('btnConfirmReject').onclick = function () {
+        var reason = $('inpRejectReason').value.trim() || '商户拒单';
+        $('rejectModal').classList.remove('show');
+        fetch(apiUrl('/api/staff/order-decision'), {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ order_sn: state.rejectSn, status: 'Rejected', reject_reason: reason })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          toast(j.ok ? (j.message || '已拒单') : (j.error || '拒单失败'));
+          fetchToday();
+        });
+      };
+
+      $('chkServerAutoAccept').onchange = function () {
+        var next = $('chkServerAutoAccept').checked;
+        fetch(apiUrl('/api/staff/settings'), {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ server_auto_accept: next })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j.ok) { toast(j.error || '设置失败'); fetchToday(); return; }
+          state.serverAutoAccept = Boolean(j.server_auto_accept);
+          toast(next ? '已开启云端自动接单' : '已关闭自动接单（恢复人工确认）');
+        });
+      };
+
+      $('btnPauseToggle').onclick = function () {
+        if (state.pauseState && state.pauseState.paused) {
+          fetch(apiUrl('/api/staff/settings'), {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ pause: { mode: 'open' } })
+          }).then(function (r) { return r.json(); }).then(function (j) {
+            if (j.ok) { state.pauseState = j.pause_state; renderHeader(); toast('已恢复接单，前台已同步'); }
+            else toast(j.error || '操作失败');
+          });
+          return;
+        }
+        $('pauseModal').classList.add('show');
+      };
+      $('pauseChips').onclick = function (e) {
+        if (!e.target.classList.contains('chip')) return;
+        document.querySelectorAll('#pauseChips .chip').forEach(function (c) { c.classList.remove('active'); });
+        e.target.classList.add('active');
+        state.pausePickMode = e.target.getAttribute('data-mode');
+        state.pausePickMins = parseInt(e.target.getAttribute('data-mins'), 10) || 15;
+        if (state.pausePickMode === 'manual') $('inpPauseReason').value = '已打烊，暂不接单';
+        else $('inpPauseReason').value = '高峰期繁忙，暂不接单';
+      };
+      $('btnCancelPause').onclick = function () { $('pauseModal').classList.remove('show'); };
+      $('btnConfirmPause').onclick = function () {
+        var payload = {
+          mode: state.pausePickMode,
+          reason: $('inpPauseReason').value.trim()
+        };
+        if (state.pausePickMode === 'timed') payload.duration_minutes = state.pausePickMins;
+        $('pauseModal').classList.remove('show');
+        fetch(apiUrl('/api/staff/settings'), {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ pause: payload })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (j.ok) { state.pauseState = j.pause_state; renderHeader(); toast('已暂停接单，网吧前台已同步提醒'); }
+          else toast(j.error || '操作失败');
+        });
+      };
+
+      $('btnOpenShiftModal').onclick = function () {
+        var chips = $('staffChips');
+        chips.innerHTML = (state.staffMembers || []).map(function (m) {
+          return '<button type="button" class="chip" data-name="' + esc(m.name) + '">' + esc(m.name) + '</button>';
+        }).join('');
+        $('inpShiftName').value = state.viewerStaffName || '';
+        $('shiftModal').classList.add('show');
+      };
+      $('staffChips').onclick = function (e) {
+        if (!e.target.classList.contains('chip')) return;
+        $('inpShiftName').value = e.target.getAttribute('data-name') || '';
+      };
+      $('btnCancelShift').onclick = function () { $('shiftModal').classList.remove('show'); };
+      $('btnConfirmShift').onclick = function () {
+        var name = $('inpShiftName').value.trim();
+        if (!name) { toast('请填写或选择员工姓名'); return; }
+        $('shiftModal').classList.remove('show');
+        fetch(apiUrl('/api/staff/shift-take'), {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ staff_name: name })
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j.ok) { toast(j.error || '接班失败'); return; }
+          toast('接班成功！新单微信推送已切换至 ' + name);
+          fetchToday();
+        });
+      };
+
+      // 自动启动
+      if (state.storeId && (state.shortToken || state.token)) {
+        if (state.storeId) localStorage.setItem('csr_staff_store', state.storeId);
+        if (qs.get('token')) localStorage.setItem('csr_staff_token', state.token);
+        fetchToday().then(function (ok) { if (ok) connectWs(); });
+      } else {
+        showAuth('');
+      }
+
+      // 每 30 秒倒计时刷新撤回按钮状态
+      setInterval(function () { if (state.orders && state.orders.length > 0) renderOrders(); }, 30000);
+    })();
+  </script>
+</body>
+</html>

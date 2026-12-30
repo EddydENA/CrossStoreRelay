@@ -35,6 +35,7 @@ namespace CrossStoreRelay.Client.UI
         private Button _btnPauseAccept;
         private Timer _pauseUiTimer;
         private CheckBox _chkShowArchived;
+        private readonly Dictionary<string, Form> _activeAvailPopups = new Dictionary<string, Form>(StringComparer.OrdinalIgnoreCase);
 
         public bool AllowRealClose { get; set; }
 
@@ -359,6 +360,13 @@ namespace CrossStoreRelay.Client.UI
                     PopupAndFocus();
                 });
             };
+            _ordering.MerchantAvailabilityChanged += delegate(string eventId, string storeId, string merchantName, bool available, string eventKind, string reason)
+            {
+                SafeUi(delegate()
+                {
+                    ShowMerchantAvailabilityPopup(eventId, storeId, merchantName, available, eventKind, reason);
+                });
+            };
             _ordering.PrintFeedback += delegate(string msg)
             {
                 SafeUi(delegate()
@@ -383,6 +391,159 @@ namespace CrossStoreRelay.Client.UI
                     }
                 });
             };
+        }
+
+        private void ShowMerchantAvailabilityPopup(string eventId, string storeId, string merchantName, bool available, string eventKind, string reason)
+        {
+            string mKey = string.IsNullOrEmpty(storeId) ? (merchantName ?? "default") : storeId;
+            string mName = string.IsNullOrEmpty(merchantName) ? "合作商户" : merchantName;
+            string timeText = DateTime.Now.ToString("HH:mm:ss");
+            string titleText = available
+                ? ("【商户已上线/恢复接单】" + mName)
+                : ("【商户已下线/停止接单】" + mName);
+            string actionHint = available
+                ? ("请及时在前台收银系统恢复上架「" + mName + "」相关商品！")
+                : ("请立即前往前台收银系统下架「" + mName + "」相关商品，避免顾客下单！");
+            string reasonLine = string.IsNullOrEmpty(reason) ? (available ? "已恢复正常接单" : "商户暂停或离线") : reason;
+
+            Form existingPopup;
+            if (_activeAvailPopups.TryGetValue(mKey, out existingPopup))
+            {
+                _activeAvailPopups.Remove(mKey);
+                if (existingPopup != null && !existingPopup.IsDisposed)
+                {
+                    existingPopup.Tag = "ALLOW_CLOSE";
+                    try { existingPopup.Close(); } catch { }
+                }
+            }
+
+            _lblBanner.BackColor = available ? Color.FromArgb(22, 163, 74) : Color.FromArgb(220, 38, 38);
+            _lblBanner.ForeColor = Color.White;
+            _lblBanner.Text = "【待前台确认】" + titleText + "（" + timeText + "）— " + reasonLine + " | " + actionHint;
+            PopupAndFocus();
+
+            Form popup = new Form();
+            popup.Text = titleText;
+            popup.Width = 560;
+            popup.Height = 335;
+            popup.StartPosition = FormStartPosition.CenterScreen;
+            popup.FormBorderStyle = FormBorderStyle.FixedDialog;
+            popup.MaximizeBox = false;
+            popup.MinimizeBox = false;
+            popup.ControlBox = false;
+            popup.TopMost = true;
+            popup.ShowInTaskbar = true;
+            popup.BackColor = available ? Color.FromArgb(240, 253, 244) : Color.FromArgb(254, 242, 242);
+
+            bool confirmed = false;
+            int waitedSec = 0;
+
+            Label lblHead = new Label();
+            lblHead.Dock = DockStyle.Top;
+            lblHead.Height = 64;
+            lblHead.BackColor = available ? Color.FromArgb(22, 163, 74) : Color.FromArgb(220, 38, 38);
+            lblHead.ForeColor = Color.White;
+            lblHead.TextAlign = ContentAlignment.MiddleCenter;
+            lblHead.Font = new Font("Microsoft YaHei", 16F, FontStyle.Bold);
+            lblHead.Text = titleText;
+
+            Label lblBody = new Label();
+            lblBody.Left = 24;
+            lblBody.Top = 78;
+            lblBody.Width = 500;
+            lblBody.Height = 115;
+            lblBody.Font = new Font("Microsoft YaHei", 11.5F, FontStyle.Regular);
+            lblBody.ForeColor = available ? Color.FromArgb(20, 83, 45) : Color.FromArgb(127, 29, 29);
+            lblBody.Text = "时间：" + timeText + "\r\n原因：" + reasonLine + "\r\n\r\n" + actionHint;
+
+            Label lblWait = new Label();
+            lblWait.Left = 24;
+            lblWait.Top = 198;
+            lblWait.Width = 500;
+            lblWait.Height = 24;
+            lblWait.TextAlign = ContentAlignment.MiddleCenter;
+            lblWait.Font = new Font("Microsoft YaHei", 9.5F, FontStyle.Bold);
+            lblWait.ForeColor = available ? Color.FromArgb(21, 128, 61) : Color.FromArgb(185, 28, 28);
+            lblWait.Text = "未点击确认前每 30 秒循环播报语音提醒（已等待 0 秒）";
+
+            Timer repeatTimer = new Timer();
+            repeatTimer.Interval = 1000;
+            repeatTimer.Tick += delegate(object s, EventArgs e)
+            {
+                if (confirmed || popup.IsDisposed)
+                {
+                    repeatTimer.Stop();
+                    return;
+                }
+                waitedSec++;
+                lblWait.Text = "未点击确认前每 30 秒循环播报语音提醒（已等待 " + waitedSec.ToString(System.Globalization.CultureInfo.InvariantCulture) + " 秒）";
+                if (waitedSec % 30 == 0)
+                {
+                    if (available) _core.Audio.EnqueueMerchantOnline();
+                    else _core.Audio.EnqueueMerchantOffline();
+                    try
+                    {
+                        popup.TopMost = true;
+                        popup.BringToFront();
+                        popup.Activate();
+                    }
+                    catch { }
+                }
+            };
+
+            Button btnOk = new Button();
+            btnOk.Text = available
+                ? "✓ 确认收到！我已去收银系统恢复上架"
+                : "✓ 确认收到！我已去收银系统下架商品";
+            btnOk.Width = 380;
+            btnOk.Height = 48;
+            btnOk.Left = 82;
+            btnOk.Top = 232;
+            btnOk.Font = new Font("Microsoft YaHei", 12F, FontStyle.Bold);
+            btnOk.BackColor = available ? Color.FromArgb(21, 128, 61) : Color.FromArgb(185, 28, 28);
+            btnOk.ForeColor = Color.White;
+            btnOk.FlatStyle = FlatStyle.Flat;
+            btnOk.Click += delegate(object s, EventArgs e)
+            {
+                confirmed = true;
+                repeatTimer.Stop();
+                repeatTimer.Dispose();
+                _ordering.AcknowledgeMerchantAvailability(eventId, storeId, available);
+                string doneTime = DateTime.Now.ToString("HH:mm:ss");
+                string doneAction = available ? "恢复上架" : "下架商品";
+                _lblBanner.BackColor = available ? Color.FromArgb(220, 252, 231) : Color.FromArgb(254, 226, 226);
+                _lblBanner.ForeColor = available ? Color.FromArgb(20, 83, 45) : Color.FromArgb(127, 29, 29);
+                _lblBanner.Text = "【✓ 前台已确认】" + mName + " " + doneAction + "（" + doneTime + "）";
+                _activeAvailPopups.Remove(mKey);
+                popup.Close();
+            };
+
+            popup.FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                bool allowForce = string.Equals(popup.Tag as string, "ALLOW_CLOSE", StringComparison.Ordinal);
+                if (!confirmed && !allowForce && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                repeatTimer.Stop();
+                repeatTimer.Dispose();
+                if (_activeAvailPopups.ContainsKey(mKey) && _activeAvailPopups[mKey] == popup)
+                {
+                    _activeAvailPopups.Remove(mKey);
+                }
+            };
+
+            popup.Controls.Add(lblHead);
+            popup.Controls.Add(lblBody);
+            popup.Controls.Add(lblWait);
+            popup.Controls.Add(btnOk);
+
+            _activeAvailPopups[mKey] = popup;
+            repeatTimer.Start();
+            popup.Show(this);
+            popup.BringToFront();
+            popup.Activate();
         }
 
         public void PopupAndFocus()

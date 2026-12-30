@@ -15,7 +15,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { URL } = require('url');
 const { buildOrdersXlsxBuffer } = require('./xlsx_export');
-const { createDailyReportManager } = require('./daily_report');
+const { createDailyReportManager, buildStaffViewUrl } = require('./daily_report');
 const { createAiAssistant } = require('./ai_assistant');
 const { getBuiltinWavBuffer } = require('./wav_synth');
 
@@ -23,6 +23,7 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DATA_DIR = path.join(__dirname, 'data');
 const DATA_CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const MERCHANT_HTML_PATH = path.join(__dirname, 'public', 'merchant.html');
+const STAFF_HTML_PATH = path.join(__dirname, 'public', 'staff.html');
 const ADMIN_HTML_PATH = path.join(__dirname, 'public', 'admin.html');
 const DESK_HTML_PATH = path.join(__dirname, 'public', 'desk.html');
 const MENU_HTML_PATH = path.join(__dirname, 'public', 'menu.html');
@@ -33,6 +34,7 @@ const REPORT_CONFIG_PATH = path.join(DATA_DIR, 'report_config.json');
 const DAILY_REPORT_STATE_PATH = path.join(DATA_DIR, 'daily_report_state.json');
 const AI_CONFIG_PATH = path.join(DATA_DIR, 'ai_config.json');
 const SETTLEMENTS_PATH = path.join(DATA_DIR, 'settlements.json');
+const SHIFTS_PATH = path.join(DATA_DIR, 'shifts.json');
 const LOOPBACK_SECRET_PATH = path.join(DATA_DIR, '.loopback_secret');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_FRAME_BYTES = 512 * 1024;
@@ -323,6 +325,473 @@ function genMerchantToken() {
   return 'mch_' + crypto.randomBytes(12).toString('hex');
 }
 
+function genStaffToken() {
+  return 'stf_' + crypto.randomBytes(12).toString('hex');
+}
+
+/** 获取指定合作商户员工专属密钥（仅用于 /staff 与 /api/staff/*，严禁访问老板账单） */
+function getStaffTokenForStore(storeId) {
+  if (!storeId) return '';
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  return (rule && rule.StaffToken) ? String(rule.StaffToken).trim() : '';
+}
+
+/** 规范化合作商户前台员工名单 */
+function normalizeStaffMembers(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.Name || '').trim().slice(0, 24);
+    const uid = String(item.wecom_userid || item.wecomUserId || item.userid || '').trim().slice(0, 64);
+    if (!name && !uid) continue;
+    const key = `${name.toLowerCase()}|${uid.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name: name || uid, wecom_userid: uid });
+  }
+  return out;
+}
+
+/** 签发员工短期免密链接令牌（HMAC-SHA256，绑定 StaffToken；员工离职重置 StaffToken 后立即失效） */
+const STAFF_SHORT_TOKEN_TTL_SEC = 12 * 3600;
+function deriveStaffHmacSecret(storeId, staffTok) {
+  return `${loopbackSecret || config.authToken || 'relay'}|${storeId}|${staffTok}`;
+}
+
+function issueStaffShortToken(storeId, staffName, wecomUserId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule || !rule.StaffToken) return '';
+  const exp = unixNow() + STAFF_SHORT_TOKEN_TTL_SEC;
+  const payloadObj = {
+    s: storeId,
+    n: String(staffName || '').trim().slice(0, 24),
+    u: String(wecomUserId || '').trim().slice(0, 64),
+    e: exp
+  };
+  const bodyB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', deriveStaffHmacSecret(storeId, rule.StaffToken))
+    .update(bodyB64, 'utf8')
+    .digest('base64url');
+  return `${bodyB64}.${sig}`;
+}
+
+function verifyStaffShortToken(storeId, shortTok) {
+  const raw = String(shortTok || '').trim();
+  if (!raw || !storeId) return null;
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule || !rule.StaffToken) return null;
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const bodyB64 = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  if (!bodyB64 || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', deriveStaffHmacSecret(storeId, rule.StaffToken))
+    .update(bodyB64, 'utf8')
+    .digest('base64url');
+  if (!safeTokenEqual(sig, expectedSig)) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+    if (!obj || obj.s !== storeId) return null;
+    if (!Number.isFinite(obj.e) || obj.e < unixNow()) return null;
+    return { storeId: obj.s, staffName: obj.n || '', wecomUserId: obj.u || '', exp: obj.e };
+  } catch (err) {
+    return null;
+  }
+}
+
+/** 获取指定商户的当班推送链接（带短期免密签名，若无 StaffToken 返回无密钥基础链接） */
+function buildActiveStaffUrlForStore(storeId, staffName, wecomUserId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule) return '';
+  const cfgView = dailyReport.getPublicConfigView();
+  const base = cfgView.public_base_url || '';
+  if (!base) return '';
+  const st = rule.StaffToken ? issueStaffShortToken(storeId, staffName || '', wecomUserId || '') : '';
+  return buildStaffViewUrl(base, storeId, st);
+}
+
+/** 读取或初始化交接班状态表（data/shifts.json） */
+function loadShiftsState() {
+  ensureDataDir();
+  if (!fs.existsSync(SHIFTS_PATH)) return { stores: {} };
+  try {
+    const raw = JSON.parse(fs.readFileSync(SHIFTS_PATH, 'utf8'));
+    if (raw && typeof raw === 'object' && raw.stores && typeof raw.stores === 'object') {
+      return raw;
+    }
+  } catch (err) {
+    log('WARN', `读取 shifts.json 失败，使用空班次表: ${err.message}`);
+  }
+  return { stores: {} };
+}
+
+let shiftsState = loadShiftsState();
+
+function saveShiftsState() {
+  ensureDataDir();
+  writeAtomicFsync(SHIFTS_PATH, JSON.stringify(shiftsState, null, 2));
+}
+
+function getStoreShiftBucket(storeId) {
+  if (!shiftsState.stores || typeof shiftsState.stores !== 'object') shiftsState.stores = {};
+  if (!shiftsState.stores[storeId]) {
+    shiftsState.stores[storeId] = { current: null, history: [] };
+  }
+  if (!Array.isArray(shiftsState.stores[storeId].history)) {
+    shiftsState.stores[storeId].history = [];
+  }
+  return shiftsState.stores[storeId];
+}
+
+function getStoreCurrentShift(storeId) {
+  const bucket = getStoreShiftBucket(storeId);
+  return bucket.current || null;
+}
+
+/** 当日按商户递增短编号（01, 02, ...，供员工微信快捷回复接/拒单） */
+const orderShortNoSeq = new Map(); // "storeId|YYYY-MM-DD" -> number
+function allocateOrderShortNo(storeId, createdAtSec) {
+  const dateStr = formatDateLocal(createdAtSec || unixNow());
+  const key = `${storeId}|${dateStr}`;
+  let cur = orderShortNoSeq.get(key) || 0;
+  if (cur === 0) {
+    for (const entry of orderCache.values()) {
+      if (entry.targetStoreId !== storeId || !entry.data) continue;
+      if (formatDateLocal(entry.data.created_at) !== dateStr) continue;
+      const n = parseInt(entry.data.short_no, 10);
+      if (Number.isFinite(n) && n > cur) cur = n;
+    }
+  }
+  cur += 1;
+  orderShortNoSeq.set(key, cur);
+  if (orderShortNoSeq.size > 500) {
+    for (const k of Array.from(orderShortNoSeq.keys())) {
+      if (!k.endsWith(`|${dateStr}`)) orderShortNoSeq.delete(k);
+    }
+  }
+  return cur < 10 ? `0${cur}` : String(cur);
+}
+
+/** 解析某个商户当前实时来单/催单应推送的企业微信 UserID（优先当班员工，其次全店员工，最后回退原 DailyPushTarget） */
+function getActiveWecomTargetForRule(rule) {
+  if (!rule) return '';
+  const staff = Array.isArray(rule.StaffMembers) ? rule.StaffMembers.filter((m) => m && m.wecom_userid) : [];
+  if (staff.length === 0) {
+    return (rule.DailyPushType === 'wecom' && rule.DailyPushTarget) ? rule.DailyPushTarget : '';
+  }
+  const curShift = getStoreCurrentShift(rule.TargetStoreId);
+  if (curShift && curShift.wecom_userid) {
+    return curShift.wecom_userid;
+  }
+  // 尚未有人打卡接班时，默认推给全店已登记员工（绝不推给只看日报的老板，除非老板自己也在员工名单里）
+  return Array.from(new Set(staff.map((m) => m.wecom_userid))).join('|');
+}
+
+function getAllStaffWecomUsers(rule) {
+  if (!rule) return '';
+  const staff = Array.isArray(rule.StaffMembers) ? rule.StaffMembers.filter((m) => m && m.wecom_userid) : [];
+  if (staff.length === 0) return '';
+  return Array.from(new Set(staff.map((m) => m.wecom_userid))).join('|');
+}
+
+/** 构造给员工端使用的脱敏订单（彻底剥离抽成比例、抽成金额、老板实结字段） */
+function buildStaffSafeOrder(orderData) {
+  if (!orderData || typeof orderData !== 'object') return null;
+  const copy = Object.assign({}, orderData);
+  delete copy.commission_type_snapshot;
+  delete copy.commission_rate_snapshot;
+  delete copy.commission_per_order_yuan_snapshot;
+  delete copy.commission_amount_fen;
+  delete copy.merchant_net_fen;
+  delete copy.client_total_amount_fen;
+  delete copy.blocked_amount_fen;
+  if (Array.isArray(copy.items)) {
+    copy.items = copy.items.map((it) => ({
+      name: it.name || '',
+      amount: Number(it.amount || 1),
+      unit_price_fen: Number(it.unit_price_fen || 0),
+      price_fen: Number(it.price_fen || it.unit_price_fen || 0),
+      total_fen: Number(it.total_fen || (Number(it.unit_price_fen || 0) * Number(it.amount || 1))),
+      spec: it.spec || '',
+      note: it.note || ''
+    }));
+  }
+  return copy;
+}
+
+/** 统计指定商户某一时段/班次的干活数据（只含商品原价与笔数，不含抽成/实结） */
+function computeShiftStats(storeId, sinceSec, shiftIdFilter) {
+  let acceptedCount = 0;
+  let rejectedCount = 0;
+  let cancelledCount = 0;
+  let pendingCount = 0;
+  let unrecordedPosCount = 0;
+  let grossFen = 0;
+  const pendingShortNos = [];
+  const unrecordedShortNos = [];
+  for (const entry of orderCache.values()) {
+    if (entry.targetStoreId !== storeId || !entry.data) continue;
+    const d = entry.data;
+    const matchByShift = shiftIdFilter && d.shift_id === shiftIdFilter;
+    const matchByTime = !shiftIdFilter && Number(d.created_at || 0) >= Number(sinceSec || 0);
+    if (!matchByShift && !matchByTime) continue;
+    if (entry.status === 'Accepted') {
+      acceptedCount++;
+      grossFen += Number(d.total_amount_fen || 0);
+      if (!d.pos_recorded) {
+        unrecordedPosCount++;
+        unrecordedShortNos.push(d.short_no ? `#${d.short_no}` : d.order_sn);
+      }
+    } else if (entry.status === 'Rejected') {
+      rejectedCount++;
+    } else if (entry.status === 'Cancelled') {
+      cancelledCount++;
+    } else if (entry.status === 'Pending') {
+      pendingCount++;
+      pendingShortNos.push(d.short_no ? `#${d.short_no}` : d.order_sn);
+    }
+  }
+  return {
+    accepted_count: acceptedCount,
+    rejected_count: rejectedCount,
+    cancelled_count: cancelledCount,
+    pending_count: pendingCount,
+    unrecorded_pos_count: unrecordedPosCount,
+    gross_fen: grossFen,
+    gross_yuan: (grossFen / 100).toFixed(2),
+    pending_short_nos: pendingShortNos.slice(0, 10),
+    unrecorded_short_nos: unrecordedShortNos.slice(0, 10)
+  };
+}
+
+/** 构造员工页今日完整数据包（严格限定当日北京时间订单、0 抽成字段） */
+function buildStaffTodayPayload(storeId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  const todayStr = formatDateLocal(unixNow());
+  const orders = [];
+  for (const entry of orderCache.values()) {
+    if (entry.targetStoreId !== storeId || !entry.data) continue;
+    if (formatDateLocal(entry.data.created_at) !== todayStr) continue;
+    orders.push(buildStaffSafeOrder(entry.data));
+  }
+  orders.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+
+  let todayAccepted = 0;
+  let todayRejected = 0;
+  let todayCancelled = 0;
+  let todayPending = 0;
+  let todayUnrecorded = 0;
+  let todayGrossFen = 0;
+  for (const o of orders) {
+    if (o.status === 'Accepted') {
+      todayAccepted++;
+      todayGrossFen += Number(o.total_amount_fen || 0);
+      if (!o.pos_recorded) todayUnrecorded++;
+    } else if (o.status === 'Rejected') {
+      todayRejected++;
+    } else if (o.status === 'Cancelled') {
+      todayCancelled++;
+    } else if (o.status === 'Pending') {
+      todayPending++;
+    }
+  }
+
+  const shiftBucket = getStoreShiftBucket(storeId);
+  const curShift = shiftBucket.current || null;
+  const shiftStats = curShift ? computeShiftStats(storeId, curShift.started_at, curShift.shift_id) : null;
+  const pauseState = getMerchantPauseState(rule);
+
+  return {
+    ok: true,
+    store_id: storeId,
+    merchant_name: rule ? rule.MerchantName : storeId,
+    today: todayStr,
+    pause_state: pauseState,
+    server_auto_accept: Boolean(rule && rule.ServerAutoAccept),
+    staff_members: rule && Array.isArray(rule.StaffMembers)
+      ? rule.StaffMembers.map((m) => ({ name: m.name, has_wecom: Boolean(m.wecom_userid) }))
+      : [],
+    shift_current: curShift ? {
+      shift_id: curShift.shift_id,
+      staff_name: curShift.staff_name,
+      started_at: curShift.started_at
+    } : null,
+    shift_stats: shiftStats,
+    today_summary: {
+      accepted_count: todayAccepted,
+      rejected_count: todayRejected,
+      cancelled_count: todayCancelled,
+      pending_count: todayPending,
+      unrecorded_pos_count: todayUnrecorded,
+      gross_fen: todayGrossFen,
+      gross_yuan: (todayGrossFen / 100).toFixed(2)
+    },
+    orders: orders
+  };
+}
+
+/** 合作商户桌面客户端在线监测（60 秒防抖离线广播，纯微信接单店不误报掉线） */
+const merchantDesktopOnlineTrack = new Map(); // storeId -> { everDesktopConnected, timer, reportedOffline }
+const DESKTOP_OFFLINE_DEBOUNCE_MS = 60 * 1000;
+
+function getOrCreateDesktopTrack(storeId) {
+  let st = merchantDesktopOnlineTrack.get(storeId);
+  if (!st) {
+    st = { everDesktopConnected: false, timer: null, reportedOffline: false };
+    merchantDesktopOnlineTrack.set(storeId, st);
+  }
+  return st;
+}
+
+function shouldTrackDesktopOnline(rule, storeId) {
+  if (!rule) return false;
+  if (rule.TrackDesktopOnline === true) return true;
+  if (rule.TrackDesktopOnline === false) return false;
+  const hasStaff = Array.isArray(rule.StaffMembers) && rule.StaffMembers.length > 0;
+  const track = merchantDesktopOnlineTrack.get(storeId);
+  return Boolean((track && track.everDesktopConnected) || !hasStaff && (track && track.everDesktopConnected));
+}
+
+function countOnlineMerchantDesktopClients(storeId) {
+  let cnt = 0;
+  for (const c of clients.values()) {
+    if (c.authenticated && c.role === 'merchant' && c.storeId === storeId && c.clientKind === 'desktop') {
+      cnt++;
+    }
+  }
+  return cnt;
+}
+
+/** 合作商户上下线/停单事件确认追踪表（支持前台手动确认留痕 + 超 3 分钟未确认提醒老板） */
+const availabilityEventsLog = []; // 最近 50 条
+const pendingAvailabilityAcks = new Map(); // event_id -> record
+const AVAILABILITY_ACK_BOSS_ALERT_SEC = 180;
+
+/** 向网吧前台与老板总控台广播某合作商户的上下线 / 暂停 / 恢复状态 */
+function broadcastMerchantAvailability(storeId, available, eventKind, reason, extra) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  const merchantName = rule ? (rule.MerchantName || storeId) : storeId;
+  const pauseState = getMerchantPauseState(rule);
+  const nowSec = unixNow();
+  const eventId = `avail_${nowSec}_${crypto.randomBytes(3).toString('hex')}`;
+  const payload = Object.assign({
+    event_id: eventId,
+    store_id: storeId,
+    merchant_name: merchantName,
+    available: Boolean(available),
+    event_kind: eventKind || (available ? 'resumed' : 'paused'),
+    reason: String(reason || '').trim().slice(0, 100),
+    pause_label: pauseState.label || '',
+    timestamp: nowSec
+  }, extra || {});
+
+  const env = buildEnvelope('merchant_availability_changed', payload, {
+    store_id: 'server',
+    target_store_id: storeId,
+    role: 'server'
+  });
+
+  let sentCount = 0;
+  let sentFrontdeskCount = 0;
+  for (const c of clients.values()) {
+    if (!c.authenticated) continue;
+    if (c.role === 'frontdesk' && (!rule || isRuleAllowedForSourceStore(rule, c.storeId))) {
+      if (sendJson(c, env)) {
+        sentCount++;
+        sentFrontdeskCount++;
+      }
+    } else if (c.role === 'viewer') {
+      if (sendJson(c, env)) sentCount++;
+    }
+  }
+
+  const rec = {
+    event_id: eventId,
+    store_id: storeId,
+    merchant_name: merchantName,
+    available: Boolean(available),
+    event_kind: payload.event_kind,
+    reason: payload.reason,
+    created_at: nowSec,
+    sent_frontdesk_count: sentFrontdeskCount,
+    acked: false,
+    acked_at: 0,
+    acked_by: '',
+    boss_notified: false
+  };
+  availabilityEventsLog.unshift(rec);
+  if (availabilityEventsLog.length > 50) availabilityEventsLog.length = 50;
+  if (sentFrontdeskCount > 0) {
+    pendingAvailabilityAcks.set(eventId, rec);
+  }
+
+  log('INFO', `广播商户可用状态: id=${eventId} store=${storeId} name=${merchantName} available=${available} kind=${payload.event_kind} reason='${payload.reason}' 送达前台=${sentFrontdeskCount}`);
+  return sentCount;
+}
+
+function getMerchantAvailabilitySummaryList(sourceStoreId) {
+  const list = [];
+  for (const r of currentRules) {
+    if (sourceStoreId && !isRuleAllowedForSourceStore(r, sourceStoreId)) continue;
+    const ps = getMerchantPauseState(r);
+    const track = merchantDesktopOnlineTrack.get(r.TargetStoreId);
+    const desktopOffline = Boolean(track && track.reportedOffline && shouldTrackDesktopOnline(r, r.TargetStoreId));
+    list.push({
+      store_id: r.TargetStoreId,
+      merchant_name: r.MerchantName || r.TargetStoreId,
+      available: !ps.paused && !desktopOffline,
+      paused: ps.paused,
+      desktop_offline: desktopOffline,
+      pause_label: ps.label || '',
+      reason: ps.paused ? (ps.reason || ps.label) : (desktopOffline ? '商户桌面端离线' : '正常接单')
+    });
+  }
+  return list;
+}
+
+function handleMerchantDesktopConnected(storeId) {
+  const track = getOrCreateDesktopTrack(storeId);
+  track.everDesktopConnected = true;
+  if (track.timer) {
+    clearTimeout(track.timer);
+    track.timer = null;
+  }
+  if (track.reportedOffline) {
+    track.reportedOffline = false;
+    const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+    const ps = getMerchantPauseState(rule);
+    if (!ps.paused) {
+      broadcastMerchantAvailability(storeId, true, 'desktop_online', '合作商户桌面接单端已重新上线');
+    }
+  }
+}
+
+function handleMerchantDesktopDisconnected(storeId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!shouldTrackDesktopOnline(rule, storeId)) return;
+  if (countOnlineMerchantDesktopClients(storeId) > 0) return;
+  const track = getOrCreateDesktopTrack(storeId);
+  if (track.timer) clearTimeout(track.timer);
+  track.timer = setTimeout(() => {
+    track.timer = null;
+    if (isShuttingDown) return;
+    if (countOnlineMerchantDesktopClients(storeId) > 0) return;
+    const latestRule = currentRules.find((r) => r.TargetStoreId === storeId);
+    if (!shouldTrackDesktopOnline(latestRule, storeId)) return;
+    const ps = getMerchantPauseState(latestRule);
+    if (ps.paused) return; // 已经在暂停中不重复弹离线窗
+    if (!track.reportedOffline) {
+      track.reportedOffline = true;
+      broadcastMerchantAvailability(storeId, false, 'desktop_offline', '合作商户桌面接单端已离线超过 1 分钟');
+    }
+  }, DESKTOP_OFFLINE_DEBOUNCE_MS);
+  if (track.timer.unref) track.timer.unref();
+}
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -587,6 +1056,7 @@ function updateMerchantPauseState(storeId, body) {
   const reason = String((body && body.reason) || '').trim().slice(0, 60);
   const now = unixNow();
 
+  const prevState = getMerchantPauseState(rule, now);
   if (!rawMode || rawMode === 'open' || rawMode === 'resume' || rawMode === 'none') {
     rule.PauseAcceptMode = '';
     rule.PauseAcceptUntil = 0;
@@ -620,6 +1090,13 @@ function updateMerchantPauseState(storeId, body) {
   pushRulesToFrontdesk(null);
   const st = getMerchantPauseState(rule, now);
   log('INFO', `商户接单状态变更: store=${storeId} paused=${st.paused} mode=${st.mode || 'open'} until=${st.until} reason=${st.reason || '-'}`);
+  if (prevState.paused !== st.paused) {
+    if (st.paused) {
+      broadcastMerchantAvailability(storeId, false, 'paused', st.reason || st.label || '商户暂停接单');
+    } else {
+      broadcastMerchantAvailability(storeId, true, 'resumed', '商户已恢复正常接单');
+    }
+  }
   return { ok: true, store_id: storeId, pause_state: st };
 }
 
@@ -655,6 +1132,14 @@ function normalizeRule(r) {
     CommissionPerOrderYuan: perOrderYuan === null ? 0 : perOrderYuan,
     DeliveryMethod: normalizeDeliveryMethod(r.DeliveryMethod !== undefined ? r.DeliveryMethod : r.delivery_method),
     MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim(),
+    StaffToken: String(r.StaffToken !== undefined ? r.StaffToken : (r.staff_token || '')).trim(),
+    StaffMembers: normalizeStaffMembers(r.StaffMembers !== undefined ? r.StaffMembers : r.staff_members),
+    ServerAutoAccept: Boolean(r.ServerAutoAccept !== undefined ? r.ServerAutoAccept : r.server_auto_accept),
+    NotifyOwnerOnShift: Boolean(r.NotifyOwnerOnShift !== undefined ? r.NotifyOwnerOnShift : r.notify_owner_on_shift),
+    TrackDesktopOnline: r.TrackDesktopOnline !== undefined
+      ? (r.TrackDesktopOnline === null ? null : Boolean(r.TrackDesktopOnline))
+      : (r.track_desktop_online !== undefined ? (r.track_desktop_online === null ? null : Boolean(r.track_desktop_online)) : null),
+    
     DailyPushType: normalizeDailyPushType(r.DailyPushType !== undefined ? r.DailyPushType : r.daily_push_type),
     DailyPushTarget: String(r.DailyPushTarget !== undefined ? r.DailyPushTarget : (r.daily_push_target || '')).trim(),
     DailyPushTime: normalizeOptionalPushTime(r.DailyPushTime !== undefined ? r.DailyPushTime : r.daily_push_time),
@@ -1141,8 +1626,11 @@ function closeClient(session, code, reason) {
   }
 
   if (session.authenticated) {
-    log('INFO', `客户端下线: ${session.id} store=${session.storeId} role=${session.role} 在线=${clients.size}`);
+    log('INFO', `客户端下线: ${session.id} store=${session.storeId} role=${session.role} kind=${session.clientKind || '-'} 在线=${clients.size}`);
     if (!isShuttingDown && session.role === 'merchant' && session.storeId) {
+      if (session.clientKind === 'desktop') {
+        handleMerchantDesktopDisconnected(session.storeId);
+      }
       let remaining = 0;
       for (const c of clients.values()) {
         if (c.authenticated && c.role === 'merchant' && c.storeId === session.storeId) {
@@ -1162,10 +1650,12 @@ function closeClient(session, code, reason) {
   }
 }
 
-/** 构造对前台安全的脱敏商户规则（剔除 MerchantToken / DailyPushTarget / MenuItems 底价 cost_fen） */
+/** 构造对前台安全的脱敏商户规则（剔除 MerchantToken / StaffToken / StaffMembers / DailyPushTarget / MenuItems 底价 cost_fen） */
 function sanitizeRuleForFrontdesk(r) {
   const copy = Object.assign({}, r);
   delete copy.MerchantToken;
+  delete copy.StaffToken;
+  delete copy.StaffMembers;
   delete copy.DailyPushTarget;
   if (Array.isArray(copy.MenuItems)) {
     copy.MenuItems = copy.MenuItems.map((m) => ({
@@ -1205,19 +1695,30 @@ function pushRulesToFrontdesk(targetSession) {
   return count;
 }
 
-/** 向在线合作商户实时推送最新档案（店名、约定配送方式、抽成标准） */
+/** 向在线合作商户及员工端实时推送最新档案（店名、约定配送方式、抽成标准[仅老板]、暂停与自动接单状态、当班信息） */
 function pushMerchantProfiles() {
   let count = 0;
   for (const client of clients.values()) {
-    if (!client.authenticated || client.role !== 'merchant') continue;
+    if (!client.authenticated || (client.role !== 'merchant' && client.role !== 'staff')) continue;
     const rule = currentRules.find((r) => r.TargetStoreId === client.storeId);
     if (!rule) continue;
-    const msg = buildEnvelope('merchant_profile_sync', {
+    const curShift = getStoreCurrentShift(client.storeId);
+    const payload = {
       merchant_name: rule.MerchantName || client.storeId,
       delivery_method: normalizeDeliveryMethod(rule.DeliveryMethod),
-      commission_label: formatCommissionLabel(rule.CommissionType, rule.CommissionRate, rule.CommissionPerOrderYuan),
-      pause_state: getMerchantPauseState(rule)
-    }, {
+      pause_state: getMerchantPauseState(rule),
+      server_auto_accept: Boolean(rule.ServerAutoAccept),
+      shift_current: curShift ? {
+        shift_id: curShift.shift_id,
+        staff_name: curShift.staff_name,
+        started_at: curShift.started_at
+      } : null
+    };
+    if (client.role === 'merchant') {
+      payload.commission_label = formatCommissionLabel(rule.CommissionType, rule.CommissionRate, rule.CommissionPerOrderYuan);
+      payload.notify_owner_on_shift = Boolean(rule.NotifyOwnerOnShift);
+    }
+    const msg = buildEnvelope('merchant_profile_sync', payload, {
       store_id: 'server',
       target_store_id: client.storeId,
       role: 'server'
@@ -1227,9 +1728,10 @@ function pushMerchantProfiles() {
   return count;
 }
 
-function tryAuthenticate(session, token, storeId, role) {
-  const validRole = role === 'frontdesk' || role === 'merchant' || role === 'viewer';
-  const authScope = role === 'merchant' ? (`merchant:${storeId || 'unknown'}`) : (role || 'ws');
+function tryAuthenticate(session, token, storeId, role, extraOpts) {
+  const opts = extraOpts && typeof extraOpts === 'object' ? extraOpts : {};
+  const validRole = role === 'frontdesk' || role === 'merchant' || role === 'staff' || role === 'viewer';
+  const authScope = (role === 'merchant' || role === 'staff') ? (`${role}:${storeId || 'unknown'}`) : (role || 'ws');
   const lockedSec = isIpLocked(session.ip, authScope);
   if (lockedSec > 0) {
     sendJson(session, buildEnvelope('auth_error', { reason: `尝试次数过多，请 ${lockedSec} 秒后再试` }));
@@ -1239,6 +1741,7 @@ function tryAuthenticate(session, token, storeId, role) {
   }
 
   const cleanToken = String(token || '').trim();
+  const shortTok = String(opts.shortToken || '').trim();
   const adminTok = getEffectiveAdminToken();
   const frontTok = String(config.authToken || '').trim();
   const merchTok = getMerchantTokenForStore(storeId);
@@ -1250,27 +1753,43 @@ function tryAuthenticate(session, token, storeId, role) {
     return false;
   }
   if (!validRole) {
-    sendJson(session, buildEnvelope('auth_error', { reason: 'role 必须是 frontdesk/merchant/viewer' }));
+    sendJson(session, buildEnvelope('auth_error', { reason: 'role 必须是 frontdesk/merchant/staff/viewer' }));
     closeClient(session, 1008, 'Invalid role');
     return false;
   }
 
   let authorized = false;
-  if (cleanToken) {
-    if (role === 'frontdesk') {
-      // 严禁商户专属密钥冒充网吧前台发单
-      authorized = safeTokenEqual(cleanToken, frontTok) || safeTokenEqual(cleanToken, adminTok);
-    } else if (role === 'merchant') {
-      authorized = isMerchantTokenAllowed(cleanToken, storeId);
-    } else if (role === 'viewer') {
-      if (hasDedicatedAdminToken() && isRegisteredMerchant(storeId)) {
-        // 正式三级密钥模式下，禁止前台密钥以 viewer 身份窃听合作商户订单
-        authorized = safeTokenEqual(cleanToken, adminTok) || safeTokenEqual(cleanToken, merchTok);
+  let staffCtx = null;
+  if (role === 'frontdesk') {
+    authorized = Boolean(cleanToken) && (safeTokenEqual(cleanToken, frontTok) || safeTokenEqual(cleanToken, adminTok));
+  } else if (role === 'merchant') {
+    authorized = Boolean(cleanToken) && isMerchantTokenAllowed(cleanToken, storeId);
+  } else if (role === 'staff') {
+    if (shortTok) {
+      staffCtx = verifyStaffShortToken(storeId, shortTok);
+      if (staffCtx) authorized = true;
+    }
+    if (!authorized && cleanToken) {
+      const stfTok = getStaffTokenForStore(storeId);
+      if ((stfTok && safeTokenEqual(cleanToken, stfTok)) || isMerchantTokenAllowed(cleanToken, storeId)) {
+        authorized = true;
       } else {
-        authorized = safeTokenEqual(cleanToken, adminTok) ||
-          safeTokenEqual(cleanToken, frontTok) ||
-          safeTokenEqual(cleanToken, merchTok);
+        const asShort = verifyStaffShortToken(storeId, cleanToken);
+        if (asShort) {
+          staffCtx = asShort;
+          authorized = true;
+        }
       }
+    }
+  } else if (role === 'viewer') {
+    if (hasDedicatedAdminToken() && isRegisteredMerchant(storeId)) {
+      authorized = Boolean(cleanToken) && (safeTokenEqual(cleanToken, adminTok) || safeTokenEqual(cleanToken, merchTok));
+    } else {
+      authorized = Boolean(cleanToken) && (
+        safeTokenEqual(cleanToken, adminTok) ||
+        safeTokenEqual(cleanToken, frontTok) ||
+        safeTokenEqual(cleanToken, merchTok)
+      );
     }
   }
 
@@ -1286,6 +1805,16 @@ function tryAuthenticate(session, token, storeId, role) {
   session.authenticated = true;
   session.storeId = storeId;
   session.role = role;
+  session.staffName = staffCtx ? (staffCtx.staffName || '') : '';
+  session.staffWecomUserId = staffCtx ? (staffCtx.wecomUserId || '') : '';
+  const rawKind = String(opts.clientKind || '').trim().toLowerCase();
+  if (rawKind === 'web' || rawKind === 'desktop') {
+    session.clientKind = rawKind;
+  } else if (/mozilla|chrome|safari|firefox|edg\//i.test(session.userAgent || '')) {
+    session.clientKind = 'web';
+  } else {
+    session.clientKind = 'desktop';
+  }
   session.lastSeen = Date.now();
 
   const authOkPayload = {
@@ -1294,14 +1823,26 @@ function tryAuthenticate(session, token, storeId, role) {
     role: role,
     message: '鉴权成功'
   };
-  if (role === 'merchant') {
+  if (role === 'merchant' || role === 'staff') {
     const mRule = currentRules.find((r) => r.TargetStoreId === storeId);
+    const curShift = getStoreCurrentShift(storeId);
     authOkPayload.merchant_name = mRule ? mRule.MerchantName : storeId;
     authOkPayload.delivery_method = normalizeDeliveryMethod(mRule ? mRule.DeliveryMethod : '');
     authOkPayload.pause_state = getMerchantPauseState(mRule);
+    authOkPayload.server_auto_accept = Boolean(mRule && mRule.ServerAutoAccept);
+    authOkPayload.shift_current = curShift ? {
+      shift_id: curShift.shift_id,
+      staff_name: curShift.staff_name,
+      started_at: curShift.started_at
+    } : null;
+    if (role === 'staff' && session.staffName) {
+      authOkPayload.staff_name = session.staffName;
+    }
+  } else if (role === 'frontdesk') {
+    authOkPayload.merchant_availability_list = getMerchantAvailabilitySummaryList(storeId);
   }
   sendJson(session, buildEnvelope('auth_ok', authOkPayload));
-  log('INFO', `客户端上线: ${session.id} store=${storeId} role=${role} ip=${session.ip} 在线=${clients.size}`);
+  log('INFO', `客户端上线: ${session.id} store=${storeId} role=${role} kind=${session.clientKind} ip=${session.ip} 在线=${clients.size}`);
 
   // 重连后下发最近订单状态快照
   sendStateSnapshot(session);
@@ -1310,6 +1851,9 @@ function tryAuthenticate(session, token, storeId, role) {
   if (role === 'frontdesk') {
     pushRulesToFrontdesk(session);
   } else if (role === 'merchant') {
+    if (session.clientKind === 'desktop') {
+      handleMerchantDesktopConnected(storeId);
+    }
     pushMerchantProfiles();
   }
   return true;
@@ -1317,8 +1861,13 @@ function tryAuthenticate(session, token, storeId, role) {
 
 function sendStateSnapshot(session) {
   const list = [];
+  const todayStr = formatDateLocal(unixNow());
   for (const entry of orderCache.values()) {
-    if (session.role === 'merchant') {
+    if (session.role === 'staff') {
+      if (entry.targetStoreId === session.storeId && formatDateLocal(entry.data && entry.data.created_at) === todayStr) {
+        list.push(buildStaffSafeOrder(entry.data));
+      }
+    } else if (session.role === 'merchant') {
       if (entry.targetStoreId === session.storeId) list.push(entry.data);
     } else {
       if (entry.sourceStoreId === session.storeId || entry.targetStoreId === session.storeId) {
@@ -1349,7 +1898,7 @@ function handleMessage(session, text) {
   if (!session.authenticated) {
     if (msg.type === 'auth') {
       const payload = msg.payload || {};
-      tryAuthenticate(session, payload.token, msg.store_id, msg.role);
+      tryAuthenticate(session, payload.token, msg.store_id, msg.role, { clientKind: payload.client_kind || '', shortToken: payload.short_token || payload.st || '' });
     } else {
       sendJson(session, buildEnvelope('auth_error', { reason: '请先完成鉴权' }));
       closeClient(session, 1008, 'Auth required');
@@ -1389,9 +1938,43 @@ function handleMessage(session, text) {
       handleCallAlert(session, msg);
       break;
 
+    case 'merchant_availability_ack':
+      if (session.role !== 'frontdesk') {
+        log('WARN', `非前台角色发送上下线确认回执被忽略: ${session.id} role=${session.role}`);
+        break;
+      }
+      {
+        const pld = msg.payload || {};
+        const evId = String(pld.event_id || '').trim();
+        const evStoreId = String(pld.store_id || '').trim();
+        const ackedAt = unixNow();
+        let rec = evId ? pendingAvailabilityAcks.get(evId) : null;
+        if (!rec && evId) {
+          rec = availabilityEventsLog.find((x) => x.event_id === evId) || null;
+        }
+        if (rec) {
+          rec.acked = true;
+          rec.acked_at = ackedAt;
+          rec.acked_by = session.storeId || 'frontdesk';
+          pendingAvailabilityAcks.delete(rec.event_id);
+        }
+        log('INFO', `网吧前台已确认商户上下线提醒: id=${evId || '-'} store=${evStoreId || (rec ? rec.store_id : '-')} by=${session.storeId}`);
+        sendJson(session, buildEnvelope('merchant_availability_ack_ok', {
+          ref_msg_id: msg.msg_id || '',
+          event_id: evId,
+          ok: true,
+          acked_at: ackedAt
+        }, {
+          store_id: 'server',
+          target_store_id: session.storeId,
+          role: 'server'
+        }));
+      }
+      break;
+
     case 'merchant_pause_update':
-      if (session.role !== 'merchant') {
-        log('WARN', `非商户角色尝试修改接单暂停状态被拒绝: ${session.id} role=${session.role}`);
+      if (session.role !== 'merchant' && session.role !== 'staff') {
+        log('WARN', `非商户/员工角色尝试修改接单暂停状态被拒绝: ${session.id} role=${session.role}`);
         break;
       }
       {
@@ -1580,146 +2163,114 @@ function submitOrderFromFrontdesk(sourceStoreId, payload, extra) {
     };
   }
 
+  // 分配当日递增短编号并绑定当前当班信息（便于员工微信回复 1/0 与班次统计）
+  const shortNo = (existing && existing.data && existing.data.short_no)
+    ? existing.data.short_no
+    : allocateOrderShortNo(targetStoreId, origCreatedAt);
+  const curShift = getStoreCurrentShift(targetStoreId);
+  normalizedPayload.short_no = shortNo;
+  normalizedPayload.shift_id = (existing && existing.data && existing.data.shift_id)
+    ? existing.data.shift_id
+    : (curShift ? curShift.shift_id : '');
+  normalizedPayload.handled_by = (existing && existing.data && existing.data.handled_by) || '';
+  normalizedPayload.pos_recorded = Boolean(existing && existing.data && existing.data.pos_recorded);
+
+  const serverAutoAccept = Boolean(targetRule && targetRule.ServerAutoAccept);
+  const initStatus = serverAutoAccept ? 'Accepted' : 'Pending';
+  if (serverAutoAccept) {
+    normalizedPayload.status = 'Accepted';
+    normalizedPayload.accepted_at = nowSec;
+    normalizedPayload.auto_accepted_at = nowSec;
+    normalizedPayload.server_auto_accepted = true;
+    normalizedPayload.handled_by = '云端自动接单';
+  }
+
   const entry = {
     data: normalizedPayload,
     sourceStoreId: sourceStoreId,
     targetStoreId: targetStoreId,
-    status: 'Pending',
-    updatedAt: nowSec
+    status: initStatus,
+    updatedAt: nowSec,
+    reminded45: false,
+    reminded90: false
   };
   upsertOrderCache(orderSn, entry);
   appendOrderJournal(entry);
 
   const forwardMsg = buildEnvelope('order_new', normalizedPayload, {
-    msg_id: opts.msgId || genMsgId(),
+    msg_id: msg.msg_id || genMsgId(),
     store_id: sourceStoreId,
     source_store_id: sourceStoreId,
     target_store_id: targetStoreId,
-    role: 'frontdesk'
+    role: session.role
+  });
+  const staffForwardMsg = buildEnvelope('order_new', buildStaffSafeOrder(normalizedPayload), {
+    msg_id: forwardMsg.msg_id,
+    store_id: sourceStoreId,
+    source_store_id: sourceStoreId,
+    target_store_id: targetStoreId,
+    role: session.role
   });
 
   let delivered = 0;
   for (const client of clients.values()) {
     if (!client.authenticated) continue;
-    if (opts.excludeClientId && client.id === opts.excludeClientId) continue;
+    if (client.id === session.id) continue;
     const isTargetMerchant = client.storeId === targetStoreId && (client.role === 'merchant' || client.role === 'viewer');
+    const isTargetStaff = client.storeId === targetStoreId && client.role === 'staff';
     const isPeerFrontdesk = sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer');
     if (isTargetMerchant) {
       if (sendJson(client, forwardMsg) && client.role === 'merchant') delivered++;
+    } else if (isTargetStaff) {
+      if (sendJson(client, staffForwardMsg)) delivered++;
     } else if (isPeerFrontdesk) {
-      // 抄送给同门店的其他前台终端（例如吧台桌面端与平板 /desk 实时同步）
+      // 抄送给同门店的其他前台终端
       sendJson(client, forwardMsg);
     }
   }
 
-  log('INFO', `订单转发: sn=${orderSn} ${sourceStoreId} -> ${targetStoreId} 送达商户数=${delivered}`);
-  // 合作商户微信实时新单推送（always 总是推送；offline 仅在商户无在线终端时推送）
+  log('INFO', `订单转发: sn=${orderSn} #${shortNo} ${sourceStoreId} -> ${targetStoreId} 金额=${computedTotalFen}分 自动接单=${serverAutoAccept} 快照=${formatCommissionLabel(snapshot.commission_type_snapshot, snapshot.commission_rate_snapshot, snapshot.commission_per_order_yuan_snapshot)} 送达商户/员工数=${delivered}`);
+  // 合作商户实时新单推送（配置了员工列表时自动隔离老板，直达当前当班员工个人微信）
   if (targetRule) {
     const rtMode = normalizeRealtimePushMode(targetRule.RealtimePushMode);
-    if (rtMode === 'always' || (rtMode === 'offline' && delivered === 0)) {
-      dailyReport.notifyMerchantRealtimeEvent(targetRule, 'order_new', normalizedPayload).catch(() => {});
+    const activeWecomTarget = getActiveWecomTargetForRule(targetRule);
+    const hasStaffList = Array.isArray(targetRule.StaffMembers) && targetRule.StaffMembers.length > 0;
+    const shouldPush = rtMode === 'always' || (rtMode === 'offline' && delivered === 0) || (hasStaffList && activeWecomTarget && rtMode !== 'off');
+    if (shouldPush) {
+      const staffUrl = hasStaffList
+        ? buildActiveStaffUrlForStore(targetStoreId, curShift ? curShift.staff_name : '', curShift ? curShift.wecom_userid : '')
+        : '';
+      dailyReport.notifyMerchantRealtimeEvent(targetRule, 'order_new', normalizedPayload, {
+        targetWecomUsers: activeWecomTarget,
+        shortNo,
+        staffUrl,
+        serverAutoAccepted: serverAutoAccept
+      }).catch(() => {});
     }
   }
-  if (delivered === 0) {
-    const mName = targetRule ? targetRule.MerchantName : (normalizedPayload.merchant_name || targetStoreId);
+  if (delivered === 0 && !serverAutoAccept && !(targetRule && Array.isArray(targetRule.StaffMembers) && targetRule.StaffMembers.length > 0)) {
     sendWebhookAlert(
       `offline_order:${targetStoreId}`,
-      `订单未实时送达（商户离线）：${mName}`,
-      `单号：${orderSn}\n机位：${normalizedPayload.computer_name || '吧台'}\n目标商户：${mName} (${targetStoreId}) 当前不在线，订单已缓存等待补发。`
+      `订单未实时送达（商户离线）：${snapshot.merchant_name_snapshot}`,
+      `单号：${orderSn}\n机位：${normalizedPayload.computer_name || '吧台'}\n目标商户：${snapshot.merchant_name_snapshot} (${targetStoreId}) 当前不在线，订单已缓存等待补发。`
     );
-  }
-
-  return {
-    ok: true,
-    alreadyTerminal: false,
-    status: 'Pending',
-    delivered_count: delivered,
-    blocked_items: disRes.blockedNames,
-    blocked_amount_fen: blockedAmountFen,
-    order: normalizedPayload,
-    message: delivered > 0 ? '已路由至目标商户' : '目标商户当前离线，已缓存在服务端'
-  };
-}
-
-function handleOrderNew(session, msg) {
-  const dupAck = getIdempotentAck(session, msg);
-  if (dupAck) {
-    sendJson(session, dupAck);
-    return;
-  }
-
-  // 财务安全：仅允许网吧前台角色上报新订单，严禁商户或观察者伪造发单记账
-  if (session.role !== 'frontdesk') {
-    log('WARN', `非前台角色伪造新单被拦截: ${session.id} role=${session.role} store=${session.storeId}`);
-    const errAck = buildEnvelope('order_ack', {
-      ref_msg_id: msg.msg_id || '',
-      order_sn: (msg.payload && msg.payload.order_sn) || '',
-      ok: false,
-      delivered_count: 0,
-      message: '无权发送新订单'
-    });
-    saveIdempotentAck(session, msg, errAck);
-    sendJson(session, errAck);
-    return;
-  }
-
-  const payload = msg.payload || {};
-  const sourceStoreId = msg.source_store_id || payload.source_store_id || session.storeId;
-  const targetStoreId = msg.target_store_id || payload.target_store_id || session.storeId;
-  const res = submitOrderFromFrontdesk(sourceStoreId, payload, {
-    targetStoreId: targetStoreId,
-    msgId: msg.msg_id,
-    excludeClientId: session.id
-  });
-
-  if (!res.ok) {
-    const errAck = buildEnvelope('order_ack', {
-      ref_msg_id: msg.msg_id || '',
-      order_sn: payload.order_sn || '',
-      ok: false,
-      accepted: res.blocked ? false : undefined,
-      blocked: Boolean(res.blocked),
-      delivered_count: 0,
-      reason: res.message,
-      message: res.message
-    });
-    saveIdempotentAck(session, msg, errAck);
-    sendJson(session, errAck);
-    return;
-  }
-
-  if (res.alreadyTerminal && res.existing) {
-    const existing = res.existing;
-    sendJson(session, buildEnvelope('order_status_update', {
-      order_sn: res.order.order_sn,
-      source_store_id: existing.sourceStoreId,
-      target_store_id: existing.targetStoreId,
-      status: existing.status,
-      reject_reason: existing.data.reject_reason || '',
-      cancel_reason: existing.data.cancel_reason || '',
-      cancelled_at: existing.data.cancelled_at || 0,
-      updated_at: existing.updatedAt
-    }, {
-      store_id: existing.targetStoreId,
-      source_store_id: existing.sourceStoreId,
-      target_store_id: existing.targetStoreId,
-      role: 'server'
-    }));
   }
 
   const okAck = buildEnvelope('order_ack', {
     ref_msg_id: msg.msg_id || '',
-    order_sn: res.order.order_sn,
+    order_sn: orderSn,
     ok: true,
-    delivered_count: res.delivered_count,
-    status: res.status,
-    total_amount_fen: res.order.total_amount_fen,
-    items: res.order.items,
-    remark: res.order.remark || '',
-    blocked_items: res.blocked_items || [],
-    blocked_amount_fen: res.blocked_amount_fen || 0,
-    created_at: res.order.created_at,
-    message: res.message
+    delivered_count: delivered,
+    status: initStatus,
+    auto_accepted: serverAutoAccept,
+    short_no: shortNo,
+    total_amount_fen: computedTotalFen,
+    items: cleanItems,
+    remark: filteredRemark,
+    blocked_items: disRes.blockedNames,
+    blocked_amount_fen: blockedAmountFen,
+    created_at: origCreatedAt,
+    message: serverAutoAccept ? '商户已开启云端自动接单' : (delivered > 0 ? '已路由至目标商户' : '目标商户当前离线，已缓存在服务端')
   }, {
     store_id: 'server',
     source_store_id: sourceStoreId,
@@ -1727,6 +2278,710 @@ function handleOrderNew(session, msg) {
   });
   saveIdempotentAck(session, msg, okAck);
   sendJson(session, okAck);
+
+  // 若开启云端自动接单，同步向来源网吧前台发送 order_status_update(Accepted)
+  if (serverAutoAccept) {
+    const autoAccMsg = buildEnvelope('order_status_update', {
+      order_sn: orderSn,
+      source_store_id: sourceStoreId,
+      target_store_id: targetStoreId,
+      status: 'Accepted',
+      reject_reason: '',
+      operator: '云端自动接单',
+      handled_by: '云端自动接单',
+      server_auto_accepted: true,
+      auto_accepted_at: nowSec,
+      updated_at: nowSec
+    }, {
+      store_id: targetStoreId,
+      source_store_id: sourceStoreId,
+      target_store_id: targetStoreId,
+      role: 'server'
+    });
+    for (const client of clients.values()) {
+      if (!client.authenticated) continue;
+      if (sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer')) {
+        sendJson(client, autoAccMsg);
+      }
+    }
+  }
+}
+
+const AUTO_ACCEPT_REJECT_WINDOW_SEC = 180;
+
+/**
+ * 服务端统一订单接单/拒单处理函数（WebSocket、/api/staff/*、/api/merchant/*、企微回调共用）
+ * 支持 Pending -> Accepted/Rejected，以及服务端自动接单 180 秒内反悔拒单（自动触发网吧前台退款提醒）。
+ */
+function applyServerOrderDecision(storeId, orderSn, newStatus, rejectReason, operatorName, msgIdOpt) {
+  const cleanSn = String(orderSn || '').trim();
+  const cleanReason = String(rejectReason || '').trim().slice(0, 80);
+  const op = String(operatorName || storeId || 'merchant').trim().slice(0, 32);
+
+  if (!cleanSn || (newStatus !== 'Accepted' && newStatus !== 'Rejected')) {
+    return { ok: false, error: '非法状态更新请求' };
+  }
+  const existing = orderCache.get(cleanSn);
+  if (!existing) {
+    return { ok: false, error: '订单不存在' };
+  }
+  if (existing.targetStoreId !== storeId) {
+    return { ok: false, error: '无权修改其他商户订单' };
+  }
+  const sourceStoreId = existing.sourceStoreId || '';
+  const targetStoreId = existing.targetStoreId || storeId;
+  const nowSec = unixNow();
+
+  // 判断是否允许自动接单后 180 秒内反悔拒单
+  const canRevertAutoAccept = (
+    existing.status === 'Accepted' &&
+    newStatus === 'Rejected' &&
+    Boolean(existing.data && existing.data.server_auto_accepted) &&
+    (nowSec - Number(existing.data.auto_accepted_at || existing.data.accepted_at || existing.data.created_at || 0)) <= AUTO_ACCEPT_REJECT_WINDOW_SEC
+  );
+
+  if (!canRevertAutoAccept && (existing.status === 'Accepted' || existing.status === 'Rejected' || existing.status === 'Cancelled')) {
+    return {
+      ok: true,
+      alreadyTerminal: true,
+      status: existing.status,
+      order: existing.data,
+      message: '订单已处于终态，已同步最新状态'
+    };
+  }
+
+  const prevStatus = existing.status;
+  const curShift = getStoreCurrentShift(storeId);
+  existing.status = newStatus;
+  existing.updatedAt = nowSec;
+  existing.data.status = newStatus;
+  existing.data.reject_reason = newStatus === 'Rejected' ? (cleanReason || '商户拒单') : '';
+  existing.data.handled_by = op;
+  existing.data.updated_at = nowSec;
+  if (!existing.data.shift_id && curShift) {
+    existing.data.shift_id = curShift.shift_id;
+  }
+  if (newStatus === 'Accepted') {
+    existing.data.accepted_at = nowSec;
+  } else if (newStatus === 'Rejected') {
+    existing.data.refund_required_fen = Number(existing.data.total_amount_fen || 0);
+    if (canRevertAutoAccept) {
+      existing.data.reverted_from_auto_accept = true;
+    }
+  }
+  appendOrderJournal(existing);
+
+  const notifyPayload = {
+    order_sn: cleanSn,
+    short_no: existing.data.short_no || '',
+    source_store_id: sourceStoreId,
+    target_store_id: targetStoreId,
+    status: newStatus,
+    reject_reason: existing.data.reject_reason || '',
+    handled_by: op,
+    operator: op,
+    reverted_from_auto_accept: Boolean(canRevertAutoAccept),
+    refund_required_fen: Number(existing.data.refund_required_fen || 0),
+    shift_id: existing.data.shift_id || '',
+    updated_at: nowSec
+  };
+  const notifyMsg = buildEnvelope('order_status_update', notifyPayload, {
+    msg_id: msgIdOpt || genMsgId(),
+    store_id: targetStoreId,
+    source_store_id: sourceStoreId,
+    target_store_id: targetStoreId,
+    role: 'merchant'
+  });
+
+  let deliveredFrontdesk = 0;
+  for (const client of clients.values()) {
+    if (!client.authenticated) continue;
+    const isSourceFrontdesk = sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer');
+    const isSameMerchant = client.storeId === targetStoreId && (client.role === 'merchant' || client.role === 'staff');
+    if (isSourceFrontdesk || isSameMerchant) {
+      if (sendJson(client, notifyMsg)) {
+        if (isSourceFrontdesk) deliveredFrontdesk++;
+      }
+    }
+  }
+
+  log('INFO', `订单状态更新: sn=${cleanSn} #${existing.data.short_no || '-'} ${prevStatus} -> ${newStatus} 经手='${op}' 原因='${existing.data.reject_reason || ''}' 反悔撤回=${canRevertAutoAccept} 回传前台数=${deliveredFrontdesk}`);
+  return {
+    ok: true,
+    alreadyTerminal: false,
+    reverted_from_auto_accept: canRevertAutoAccept,
+    status: newStatus,
+    order: existing.data,
+    delivered_frontdesk: deliveredFrontdesk,
+    message: canRevertAutoAccept ? '已撤回自动接单并通知网吧前台退款' : '状态已落盘并广播'
+  };
+}
+
+/** 切换订单「已录自家闭源收银机」标记并广播至本店所有在线老板/员工端 */
+function toggleOrderPosRecorded(storeId, orderSn, recorded, operatorName) {
+  const cleanSn = String(orderSn || '').trim();
+  const existing = orderCache.get(cleanSn);
+  if (!existing) return { ok: false, error: '订单不存在' };
+  if (existing.targetStoreId !== storeId) return { ok: false, error: '无权操作其他商户订单' };
+  const nowSec = unixNow();
+  existing.data.pos_recorded = Boolean(recorded);
+  existing.data.pos_recorded_by = existing.data.pos_recorded ? String(operatorName || '').trim().slice(0, 32) : '';
+  existing.data.pos_recorded_at = existing.data.pos_recorded ? nowSec : 0;
+  existing.data.updated_at = nowSec;
+  existing.updatedAt = nowSec;
+  appendOrderJournal(existing);
+
+  const metaMsg = buildEnvelope('order_meta_update', {
+    order_sn: cleanSn,
+    pos_recorded: existing.data.pos_recorded,
+    pos_recorded_by: existing.data.pos_recorded_by,
+    pos_recorded_at: existing.data.pos_recorded_at,
+    updated_at: nowSec
+  }, {
+    store_id: 'server',
+    target_store_id: storeId,
+    role: 'server'
+  });
+  for (const client of clients.values()) {
+    if (!client.authenticated) continue;
+    if (client.storeId === storeId && (client.role === 'merchant' || client.role === 'staff')) {
+      sendJson(client, metaMsg);
+    }
+  }
+  return { ok: true, order_sn: cleanSn, pos_recorded: existing.data.pos_recorded };
+}
+
+/** 生成当前班次简要流水文本（绝不包含抽成/实结金额） */
+function buildShiftSummaryText(storeId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  const merchantName = rule ? rule.MerchantName : storeId;
+  const curShift = getStoreCurrentShift(storeId);
+  const todayStr = formatDateLocal(unixNow());
+  const todayPayload = buildStaffTodayPayload(storeId);
+  const lines = [`【${merchantName} · 本班/今日流水】`];
+  if (curShift) {
+    const s = todayPayload.shift_stats || computeShiftStats(storeId, curShift.started_at, curShift.shift_id);
+    lines.push(`当前当班：${curShift.staff_name}（${formatDateTimeLocal(curShift.started_at).slice(11, 16)} 上班）`);
+    lines.push(`本班接单：${s.accepted_count} 笔 | 原价合计：¥${s.gross_yuan}`);
+    lines.push(`本班拒单：${s.rejected_count} 笔 | 取消：${s.cancelled_count} 笔 | 待接：${s.pending_count} 笔`);
+    if (s.unrecorded_pos_count > 0) {
+      lines.push(`⚠ 待录收银机：${s.unrecorded_pos_count} 笔（${s.unrecorded_short_nos.join('、')}）`);
+    }
+  } else {
+    lines.push('当前尚未打卡当班（发「接班」即可开始记班）');
+  }
+  const ts = todayPayload.today_summary;
+  lines.push(`--- ${todayStr} 今日累计 ---`);
+  lines.push(`今日接单：${ts.accepted_count} 笔 | 原价：¥${ts.gross_yuan} | 拒单：${ts.rejected_count} 笔 | 待接：${ts.pending_count} 笔`);
+  const pendings = todayPayload.orders.filter((o) => o.status === 'Pending');
+  if (pendings.length > 0) {
+    lines.push('--- 当前待接订单 ---');
+    for (const o of pendings.slice(0, 5)) {
+      const it = Array.isArray(o.items) ? o.items.map((x) => `${x.name}×${x.amount}`).join('、') : '';
+      lines.push(`#${o.short_no || '-'} ${o.computer_name || '吧台'} ${it} ¥${(Number(o.total_amount_fen || 0) / 100).toFixed(2)}`);
+    }
+    lines.push('回 1 接单 / 回「0 原因」拒单');
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 执行一键交接班：封存上一班次交班小单、切换当班人、向双方（及按老板开关抄送老板）发送企微通知
+ */
+async function performShiftHandover(storeId, nextStaffName, nextWecomUserId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule) return { ok: false, error: '未找到合作商户' };
+  const cleanName = String(nextStaffName || nextWecomUserId || '当班员工').trim().slice(0, 24);
+  const cleanUid = String(nextWecomUserId || '').trim().slice(0, 64);
+  const nowSec = unixNow();
+  const bucket = getStoreShiftBucket(storeId);
+  const prevShift = bucket.current || null;
+
+  let handoverRecord = null;
+  if (prevShift) {
+    const prevStats = computeShiftStats(storeId, prevShift.started_at, prevShift.shift_id);
+    handoverRecord = {
+      shift_id: prevShift.shift_id,
+      staff_name: prevShift.staff_name,
+      wecom_userid: prevShift.wecom_userid || '',
+      started_at: prevShift.started_at,
+      ended_at: nowSec,
+      next_staff_name: cleanName,
+      accepted_count: prevStats.accepted_count,
+      rejected_count: prevStats.rejected_count,
+      cancelled_count: prevStats.cancelled_count,
+      pending_count: prevStats.pending_count,
+      unrecorded_pos_count: prevStats.unrecorded_pos_count,
+      gross_fen: prevStats.gross_fen,
+      gross_yuan: prevStats.gross_yuan,
+      pending_short_nos: prevStats.pending_short_nos,
+      unrecorded_short_nos: prevStats.unrecorded_short_nos
+    };
+    bucket.history.unshift(handoverRecord);
+    if (bucket.history.length > 100) bucket.history.length = 100;
+  }
+
+  const nextShift = {
+    shift_id: `shf_${nowSec}_${crypto.randomBytes(3).toString('hex')}`,
+    staff_name: cleanName,
+    wecom_userid: cleanUid,
+    started_at: nowSec
+  };
+  bucket.current = nextShift;
+  saveShiftsState();
+
+  const startStr = prevShift ? formatDateTimeLocal(prevShift.started_at).slice(5, 16) : '';
+  const endStr = formatDateTimeLocal(nowSec).slice(5, 16);
+  const lines = [`【${rule.MerchantName} · 交接班小单】`];
+  if (handoverRecord) {
+    lines.push(`交班人：${handoverRecord.staff_name} → 接班人：${cleanName}`);
+    lines.push(`班次时段：${startStr} ~ ${endStr}`);
+    lines.push(`本班接单：${handoverRecord.accepted_count} 笔 | 原价合计：¥${handoverRecord.gross_yuan}`);
+    lines.push(`本班拒单：${handoverRecord.rejected_count} 笔 | 取消：${handoverRecord.cancelled_count} 笔`);
+    if (handoverRecord.pending_count > 0) {
+      lines.push(`⚠ 尚有未接单：${handoverRecord.pending_count} 笔（${handoverRecord.pending_short_nos.join('、')}）`);
+    }
+    if (handoverRecord.unrecorded_pos_count > 0) {
+      lines.push(`⚠ 尚有未录收银机：${handoverRecord.unrecorded_pos_count} 笔（${handoverRecord.unrecorded_short_nos.join('、')}）`);
+    }
+  } else {
+    lines.push(`接班人：${cleanName} 已开始当班（${endStr}）`);
+  }
+  lines.push('新订单微信推送现已切换至当前当班人。');
+  const noteText = lines.join('\n');
+
+  // 广播至本店所有在线老板/员工端
+  const shiftMsg = buildEnvelope('shift_updated', {
+    store_id: storeId,
+    shift_current: {
+      shift_id: nextShift.shift_id,
+      staff_name: nextShift.staff_name,
+      started_at: nextShift.started_at
+    },
+    handover_record: handoverRecord
+  }, {
+    store_id: 'server',
+    target_store_id: storeId,
+    role: 'server'
+  });
+  for (const c of clients.values()) {
+    if (c.authenticated && c.storeId === storeId && (c.role === 'merchant' || c.role === 'staff')) {
+      sendJson(c, shiftMsg);
+    }
+  }
+
+  // 异步通知交接班双方；仅当老板勾选 NotifyOwnerOnShift 时才抄送老板（不打扰老板）
+  const notifyUsers = new Set();
+  if (prevShift && prevShift.wecom_userid) notifyUsers.add(prevShift.wecom_userid);
+  if (cleanUid) notifyUsers.add(cleanUid);
+  if (rule.NotifyOwnerOnShift && rule.DailyPushType === 'wecom' && rule.DailyPushTarget) {
+    notifyUsers.add(rule.DailyPushTarget);
+  }
+  if (notifyUsers.size > 0) {
+    dailyReport.sendWeComCustomText(Array.from(notifyUsers).join('|'), '', noteText).catch((err) => {
+      log('WARN', `交班通知发送失败 (${storeId}): ${err.message}`);
+    });
+  }
+
+  log('INFO', `员工交接班完成: store=${storeId} prev=${prevShift ? prevShift.staff_name : '无'} -> next=${cleanName} notifyOwner=${Boolean(rule.NotifyOwnerOnShift)}`);
+  return {
+    ok: true,
+    shift_current: {
+      shift_id: nextShift.shift_id,
+      staff_name: nextShift.staff_name,
+      started_at: nextShift.started_at
+    },
+    handover_record: handoverRecord,
+    text: noteText
+  };
+}
+
+/**
+ * 解析企业微信消息发件人身份（严格隔离总控老板 / 合作商户老板 / 合作商户前台员工）
+ */
+function resolveWeComActor(fromUserId) {
+  const uid = String(fromUserId || '').trim();
+  if (!uid) return { role: 'unknown', uid: '' };
+  const cfg = dailyReport.getPublicConfigView();
+  if (cfg.wecom_boss_userid && uid === cfg.wecom_boss_userid) {
+    return { role: 'boss', uid, name: '总控老板' };
+  }
+  for (const r of currentRules) {
+    if (Array.isArray(r.StaffMembers)) {
+      const hit = r.StaffMembers.find((m) => m && m.wecom_userid === uid);
+      if (hit) {
+        return { role: 'staff', uid, name: hit.name || uid, rule: r, storeId: r.TargetStoreId };
+      }
+    }
+  }
+  for (const r of currentRules) {
+    if (r.DailyPushType === 'wecom' && r.DailyPushTarget === uid) {
+      return { role: 'owner', uid, name: `${r.MerchantName}店长`, rule: r, storeId: r.TargetStoreId };
+    }
+  }
+  return { role: 'unknown', uid };
+}
+
+/** 查找门店某笔待处理订单（支持短编号匹配，或自动取最早待接单） */
+function findTargetOrderForWeComAction(storeId, shortNoArg, allowAutoAcceptRevert) {
+  const cleanArg = String(shortNoArg || '').replace(/^#/, '').trim();
+  const nowSec = unixNow();
+  const candidates = [];
+  for (const entry of orderCache.values()) {
+    if (entry.targetStoreId !== storeId || !entry.data) continue;
+    const isPending = entry.status === 'Pending';
+    const isRevertible = allowAutoAcceptRevert &&
+      entry.status === 'Accepted' &&
+      Boolean(entry.data.server_auto_accepted) &&
+      (nowSec - Number(entry.data.auto_accepted_at || entry.data.accepted_at || entry.data.created_at || 0)) <= AUTO_ACCEPT_REJECT_WINDOW_SEC;
+    if (!isPending && !isRevertible) continue;
+    candidates.push(entry);
+  }
+  if (cleanArg) {
+    const exact = candidates.find((e) => String(e.data.short_no || '') === cleanArg || String(parseInt(e.data.short_no, 10)) === String(parseInt(cleanArg, 10)) || e.data.order_sn === cleanArg);
+    if (exact) return exact;
+    return null;
+  }
+  // 未指定编号时优先挑最早待接单；反悔场景下没有待接单则取最近可反悔的自动接单
+  const pendings = candidates.filter((e) => e.status === 'Pending').sort((a, b) => Number(a.data.created_at || 0) - Number(b.data.created_at || 0));
+  if (pendings.length > 0) return pendings[0];
+  if (allowAutoAcceptRevert) {
+    const revs = candidates.sort((a, b) => Number(b.data.created_at || 0) - Number(a.data.created_at || 0));
+    if (revs.length > 0) return revs[0];
+  }
+  return null;
+}
+
+// 企微「快捷拒单」防误触二次确认缓存（fromUserId -> { storeId, orderSn, shortNo, expiresAt }，30 秒内第二次点击才拒单）
+const wecomRejectConfirmCache = new Map();
+
+/** 生成最近 N 笔订单明细文本（boss 传空查全店，owner 严格传 storeId 仅查本店） */
+function buildRecentOrdersReportText(storeIdFilter, limit) {
+  const maxN = Math.max(1, Math.min(20, parseInt(limit, 10) || 10));
+  const list = [];
+  for (const entry of orderCache.values()) {
+    if (!entry || !entry.data) continue;
+    if (storeIdFilter && entry.targetStoreId !== storeIdFilter) continue;
+    list.push(entry.data);
+  }
+  list.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+  const slice = list.slice(0, maxN);
+  const titleName = storeIdFilter
+    ? ((currentRules.find((r) => r.TargetStoreId === storeIdFilter) || {}).MerchantName || storeIdFilter)
+    : '全店汇总';
+  const lines = [`【${titleName} · 最近 ${slice.length} 笔订单】`];
+  if (slice.length === 0) {
+    lines.push('暂无订单记录。');
+    return lines.join('\n');
+  }
+  const stMap = { Pending: '待接', Accepted: '已接', Rejected: '已拒', Cancelled: '取消' };
+  for (const o of slice) {
+    const tStr = formatDateTimeLocal(o.created_at).slice(5, 16);
+    const itemsText = Array.isArray(o.items) ? o.items.map((x) => `${x.name}×${x.amount}`).join('、') : '';
+    const mName = storeIdFilter ? '' : `[${o.merchant_name || o.target_store_id || ''}]`;
+    const who = o.handled_by ? ` · ${o.handled_by}` : '';
+    lines.push(`${tStr} ${mName}#${o.short_no || '-'} ${o.computer_name || '吧台'} ${stMap[o.status] || o.status} ¥${(Number(o.total_amount_fen || 0) / 100).toFixed(2)}${who}`);
+    if (itemsText) lines.push(`  ${itemsText}`);
+  }
+  return lines.join('\n');
+}
+
+/** 生成本店当前所有待接单清单（不含任何抽成信息） */
+function buildPendingOrdersText(storeId) {
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  const mName = rule ? rule.MerchantName : storeId;
+  const nowSec = unixNow();
+  const pendings = [];
+  for (const entry of orderCache.values()) {
+    if (entry.targetStoreId !== storeId || entry.status !== 'Pending' || !entry.data) continue;
+    pendings.push(entry.data);
+  }
+  pendings.sort((a, b) => Number(a.created_at || 0) - Number(b.created_at || 0));
+  const lines = [`【${mName} · 当前待接订单（${pendings.length} 笔）】`];
+  if (pendings.length === 0) {
+    lines.push('当前没有待接订单，很清闲！');
+    return lines.join('\n');
+  }
+  for (const o of pendings.slice(0, 10)) {
+    const waitSec = Math.max(0, nowSec - Number(o.created_at || nowSec));
+    const itemsText = Array.isArray(o.items) ? o.items.map((x) => `${x.name}×${x.amount}`).join('、') : '';
+    lines.push(`• #${o.short_no || '-'} ${o.computer_name || '吧台'} ¥${(Number(o.total_amount_fen || 0) / 100).toFixed(2)}（已等 ${waitSec}s）`);
+    if (itemsText) lines.push(`  ${itemsText}`);
+  }
+  lines.push('点「快捷操作 → 一键接单」接最早一笔，或直接回「1 编号」接单 /「0 原因」拒单。');
+  return lines.join('\n');
+}
+
+/** 处理解密后的企业微信文本消息 / 底部菜单点击事件（异步主动回复，不阻塞 200 success） */
+async function handleWeComIncomingMessage(msg) {
+  if (!msg || !msg.from_user) return;
+  const actor = resolveWeComActor(msg.from_user);
+  let cmdText = '';
+  let eventKey = '';
+  if (msg.msg_type === 'event' && msg.event === 'click') {
+    eventKey = String(msg.event_key || '').trim();
+    const keyMap = {
+      CMD_BOSS_TODAY: '日报',
+      CMD_BOSS_YESTERDAY: '昨日',
+      CMD_BOSS_MONTH: '本月',
+      CMD_BOSS_RECENT10: '最近10单',
+      CMD_BOSS_MERCHANTS: '商户',
+      CMD_SHIFT_SUMMARY: '流水',
+      CMD_TAKE_SHIFT: '接班',
+      CMD_PENDING_ORDERS: '待接',
+      CMD_OPEN_STAFF_PAGE: '打开',
+      CMD_QUICK_ACCEPT: '1',
+      CMD_QUICK_REJECT: '__MENU_REJECT__',
+      CMD_PAUSE_30: '暂停 30',
+      CMD_PAUSE_CLOSE: '打烊',
+      CMD_RESUME_ACCEPT: '恢复'
+    };
+    cmdText = keyMap[eventKey] || '';
+    if (!cmdText) return;
+  } else if (msg.msg_type === 'text') {
+    cmdText = String(msg.content || '').trim();
+  } else {
+    return;
+  }
+  if (!cmdText) return;
+
+  const reply = async (text) => {
+    try {
+      await dailyReport.sendWeComCustomText(actor.uid, '', text, 6000);
+    } catch (err) {
+      log('WARN', `企微互动回复失败 uid=${actor.uid}: ${err.message}`);
+    }
+  };
+
+  if (actor.role === 'unknown') {
+    await reply(`您的企微账号（${actor.uid}）尚未绑定任何门店角色。\n请联系管理员在后台绑定后再操作。`);
+    return;
+  }
+
+  const parts = cmdText.split(/\s+/);
+  const head = parts[0].trim();
+  const low = head.toLowerCase();
+
+  // ===== 1. 总控老板（全局对账查询） =====
+  if (actor.role === 'boss') {
+    if (low === '日报' || low === '今日' || low === '今天' || low === '查账') {
+      const rep = dailyReport.buildBossQueryReport('today', parts.slice(1).join(' '));
+      await reply(rep && rep.text ? rep.text : (rep && rep.error ? rep.error : '暂无数据'));
+      return;
+    }
+    if (low === '昨日' || low === '昨天') {
+      const rep = dailyReport.buildBossQueryReport('yesterday', parts.slice(1).join(' '));
+      await reply(rep && rep.text ? rep.text : (rep && rep.error ? rep.error : '暂无数据'));
+      return;
+    }
+    if (low === '周报' || low === '近7日' || low === '近7天') {
+      const rep = dailyReport.buildBossQueryReport('week', parts.slice(1).join(' '));
+      await reply(rep && rep.text ? rep.text : (rep && rep.error ? rep.error : '暂无数据'));
+      return;
+    }
+    if (low === '本月' || low === '上月') {
+      const rep = dailyReport.buildBossQueryReport(low === '上月' ? 'last_month' : 'month', parts.slice(1).join(' '));
+      await reply(rep && rep.text ? rep.text : (rep && rep.error ? rep.error : '暂无数据'));
+      return;
+    }
+    if (low === '最近10单' || low === '最近' || low === '最近订单') {
+      await reply(buildRecentOrdersReportText('', 10));
+      return;
+    }
+    if (low === '商户' || low === '商户列表' || low === '列表') {
+      const rep = dailyReport.buildBossQueryReport('merchants', '');
+      await reply(rep && rep.text ? rep.text : '暂无商户');
+      return;
+    }
+    const cfgView = dailyReport.getPublicConfigView();
+    await reply(`老板您好，请点左栏「老板查账」一键查看：\n• 今日日报 / 昨日日报 / 本月报表 / 最近10单 / 商户与后台\n• 总控后台：${cfgView.public_base_url ? cfgView.public_base_url + '/admin' : '未配置公网地址'}`);
+    return;
+  }
+
+  // ===== 2. 合作商户员工与店主（均严格锁定在 actor.storeId） =====
+  const rule = actor.rule;
+  const storeId = actor.storeId;
+
+  // 日报 / 账单 / 最近10单：严格拦截员工！仅允许合作商户老板查看本店账单
+  if (low === '日报' || low === '昨日' || low === '昨天' || low === '本月' || low === '上月' || low === '账单' || low === '对账' || low === '最近10单' || low === '最近' || low === '最近订单' || low === '商户' || low === '商户列表') {
+    if (actor.role === 'staff') {
+      await reply('⛔ 权限提示：账单与报表仅限店主查看，请使用「员工班次」或「快捷操作」。');
+      return;
+    }
+    const bj = require('./daily_report').getBeijingNowParts();
+    if (low === '本月' || low === '上月') {
+      const mStr = low === '上月' ? bj.lastMonthStr : bj.monthStr;
+      await reply(dailyReport.buildMerchantMonthTextOnly(rule, mStr));
+      return;
+    }
+    if (low === '最近10单' || low === '最近' || low === '最近订单') {
+      await reply(buildRecentOrdersReportText(storeId, 10));
+      return;
+    }
+    if (low === '商户' || low === '商户列表') {
+      const ps = getMerchantPauseState(rule);
+      const cfgView = dailyReport.getPublicConfigView();
+      const base = cfgView.public_base_url || '';
+      await reply(`【${rule.MerchantName} · 本店状态】\n接单状态：${ps.paused ? ('暂停中（' + (ps.reason || ps.label) + '）') : '正常接单'}\n云端自动接单：${rule.ServerAutoAccept ? '已开启' : '未开启'}\n老板对账页：${base ? base + '/merchant?store_id=' + encodeURIComponent(storeId) : '未配置'}`);
+      return;
+    }
+    const targetDate = (low === '昨日' || low === '昨天') ? bj.prevDateStr : bj.dateStr;
+    const text = dailyReport.buildMerchantTextOnly(rule, targetDate);
+    await reply(text);
+    return;
+  }
+
+  // 待接订单清单
+  if (low === '待接' || low === '待接单') {
+    await reply(buildPendingOrdersText(storeId));
+    return;
+  }
+
+  // 菜单「快捷拒单」：30 秒内二次点击确认防误触（方案 B）
+  if (head === '__MENU_REJECT__') {
+    const nowMs = Date.now();
+    for (const [k, v] of Array.from(wecomRejectConfirmCache.entries())) {
+      if (!v || nowMs > v.expiresAt) wecomRejectConfirmCache.delete(k);
+    }
+    const pendingConf = wecomRejectConfirmCache.get(actor.uid);
+    if (pendingConf && pendingConf.storeId === storeId && nowMs <= pendingConf.expiresAt) {
+      wecomRejectConfirmCache.delete(actor.uid);
+      const dec = applyServerOrderDecision(storeId, pendingConf.orderSn, 'Rejected', '商户拒单', actor.name);
+      if (!dec.ok || dec.alreadyTerminal) {
+        await reply(dec.ok ? `订单 #${pendingConf.shortNo || '-'} 已处理，无需重复拒单。` : `拒单失败：${dec.error}`);
+        return;
+      }
+      const tip = dec.reverted_from_auto_accept ? '（已撤回自动接单并通知网吧前台给顾客退款）' : '（已通知网吧前台）';
+      await reply(`❌ 已确认拒单 #${pendingConf.shortNo || '-'} ${tip}\n经手人：${actor.name}`);
+      return;
+    }
+    const target = findTargetOrderForWeComAction(storeId, '', true);
+    if (!target) {
+      await reply('当前没有可拒单的待处理订单。');
+      return;
+    }
+    const itemsText = Array.isArray(target.data.items) ? target.data.items.map((x) => `${x.name}×${x.amount}`).join('、') : '';
+    const yuanStr = (Number(target.data.total_amount_fen || 0) / 100).toFixed(2);
+    wecomRejectConfirmCache.set(actor.uid, {
+      storeId,
+      orderSn: target.data.order_sn,
+      shortNo: target.data.short_no || '',
+      expiresAt: nowMs + 30000
+    });
+    await reply(`⚠️【防误触确认】确定拒单 #${target.data.short_no || '-'}（${target.data.computer_name || '吧台'}｜${itemsText}｜¥${yuanStr}）吗？\n\n▶ 请在 30 秒内再次点击「快捷拒单」确认拒单\n▶ 或直接回复「0 具体原因」立即带原因拒单`);
+    return;
+  }
+
+  // 接班
+  if (low === '接班' || low === '上班' || low === '我来接班') {
+    await performShiftHandover(storeId, actor.name, actor.uid);
+    return;
+  }
+
+  // 流水 / 本班
+  if (low === '流水' || low === '本班') {
+    await reply(buildShiftSummaryText(storeId));
+    return;
+  }
+
+  // 打开接单页
+  if (low === '打开' || low === '页面' || low === '接单页') {
+    if (actor.role === 'staff') {
+      const url = buildActiveStaffUrlForStore(storeId, actor.name, actor.uid);
+      await reply(url ? `【${rule.MerchantName} · 员工接单页（免密直达）】\n${url}\n（处理完可直接关闭，来单微信会继续提醒）` : '暂未配置公网地址或员工密钥');
+    } else {
+      const cfgView = dailyReport.getPublicConfigView();
+      const base = cfgView.public_base_url || '';
+      const stfUrl = buildActiveStaffUrlForStore(storeId, actor.name, actor.uid);
+      await reply(`【${rule.MerchantName} · 快捷入口】\n老板对账页：${base}/merchant?store_id=${encodeURIComponent(storeId)}\n${stfUrl ? '员工接单页（免密直达）：' + stfUrl : ''}`);
+    }
+    return;
+  }
+
+  // 接单
+  if (low === '1' || low === '接单' || low === '确认' || low === '接') {
+    const noArg = parts[1] && /^#?\d+$/.test(parts[1]) ? parts[1] : '';
+    const target = findTargetOrderForWeComAction(storeId, noArg, false);
+    if (!target) {
+      await reply(noArg ? `未找到待接单 #${noArg.replace(/^#/, '')}，发送「流水」查看当前待接订单。` : '当前没有待接单哦！发送「流水」可查看本班记录。');
+      return;
+    }
+    const dec = applyServerOrderDecision(storeId, target.data.order_sn, 'Accepted', '', actor.name);
+    if (!dec.ok) {
+      await reply(`接单失败：${dec.error}`);
+      return;
+    }
+    const itemsText = Array.isArray(target.data.items) ? target.data.items.map((x) => `${x.name}×${x.amount}`).join('、') : '';
+    const leftPending = buildStaffTodayPayload(storeId).today_summary.pending_count;
+    await reply(`✅ 已接单 #${target.data.short_no || '-'}\n${target.data.computer_name || '吧台'} | ${itemsText}\n经手人：${actor.name}${leftPending > 0 ? `\n（还剩 ${leftPending} 笔待接，继续回 1）` : ''}`);
+    return;
+  }
+
+  // 拒单（支持自动接单 180 秒内反悔撤回）
+  if (low === '0' || low === '拒单' || low === '拒绝' || low === '拒') {
+    let noArg = '';
+    let reasonArg = '';
+    if (parts.length >= 2) {
+      if (/^#?\d{1,3}$/.test(parts[1])) {
+        noArg = parts[1];
+        reasonArg = parts.slice(2).join(' ').trim();
+      } else {
+        reasonArg = parts.slice(1).join(' ').trim();
+      }
+    }
+    const target = findTargetOrderForWeComAction(storeId, noArg, true);
+    if (!target) {
+      await reply(noArg ? `未找到可拒单/可撤回的订单 #${noArg.replace(/^#/, '')}。` : '当前没有可拒单的待处理订单。');
+      return;
+    }
+    const dec = applyServerOrderDecision(storeId, target.data.order_sn, 'Rejected', reasonArg || '商户拒单', actor.name);
+    if (!dec.ok) {
+      await reply(`拒单失败：${dec.error}`);
+      return;
+    }
+    const tip = dec.reverted_from_auto_accept ? '（已撤回自动接单并通知网吧前台给顾客退款）' : '（已通知网吧前台）';
+    await reply(`❌ 已拒单 #${target.data.short_no || '-'} ${tip}\n原因：${reasonArg || '商户拒单'}\n经手人：${actor.name}`);
+    return;
+  }
+
+  // 暂停 / 打烊 / 恢复
+  if (low === '暂停' || low === '停单' || low === '打烊' || low === '忙碌') {
+    if (low === '打烊') {
+      updateMerchantPauseState(storeId, { mode: 'manual', reason: '已打烊，暂不接单' });
+      await reply(`🔴 ${rule.MerchantName} 已设为「手动打烊/停止接单」，前台已同步提醒下架。\n明天营业发「恢复」即可。`);
+    } else {
+      const mins = parseInt(parts[1], 10);
+      if (Number.isFinite(mins) && mins >= 1) {
+        updateMerchantPauseState(storeId, { mode: 'timed', duration_minutes: mins, reason: parts.slice(2).join(' ') || '高峰期繁忙，暂不接单' });
+        await reply(`⏸ ${rule.MerchantName} 已暂停接单 ${mins} 分钟，到期将自动恢复。`);
+      } else {
+        updateMerchantPauseState(storeId, { mode: 'manual', reason: parts.slice(1).join(' ') || '商户手动暂停接单' });
+        await reply(`🔴 ${rule.MerchantName} 已暂停接单，前台已同步提醒。\n忙完发「恢复」即可重新接单。`);
+      }
+    }
+    return;
+  }
+
+  if (low === '恢复' || low === '营业' || low === '开始接单') {
+    updateMerchantPauseState(storeId, { mode: 'open' });
+    await reply(`🟢 ${rule.MerchantName} 已恢复正常接单，前台已同步提醒！`);
+    return;
+  }
+
+  // 帮助
+  const helpLines = [
+    `【${rule.MerchantName} · 微信快捷指令】`,
+    '• 回 1 或 接单 [编号] → 立即接单',
+    '• 回 0 [原因] 或 拒单 [编号] [原因] → 拒单',
+    '• 接班 → 切换为我当班并出交班小单',
+    '• 流水 → 查看本班/今日接单与未录收银单',
+    '• 暂停 30 / 打烊 / 恢复 → 开关接单',
+    '• 打开 → 获取免密接单页链接'
+  ];
+  if (actor.role === 'owner') {
+    helpLines.push('• 日报 / 昨日 → 查看本店对账与实结（老板专属）');
+  }
+  await reply(helpLines.join('\n'));
 }
 
 function handleOrderStatusUpdate(session, msg) {
@@ -1762,92 +3017,36 @@ function handleOrderStatusUpdate(session, msg) {
     return;
   }
 
-  // P1-5：仅允许 merchant 角色更新订单状态，且严禁凭空为不存在的 order_sn 造单
-  if (session.role !== 'merchant') {
-    log('WARN', `非商户角色越权改单被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
+  // 仅允许 merchant / staff 角色更新订单状态，且严禁凭空为不存在的 order_sn 造单
+  if (session.role !== 'merchant' && session.role !== 'staff') {
+    log('WARN', `非商户/员工角色越权改单被拦截: ${session.id} role=${session.role} sn=${orderSn}`);
     replyStatusAck(false, '', '无权修改订单状态');
     return;
   }
 
-  const existing = orderCache.get(orderSn);
-  if (!existing) {
-    log('WARN', `拒绝更新不存在的订单状态: ${session.id} store=${session.storeId} sn=${orderSn}`);
-    replyStatusAck(false, '', '订单不存在');
+  const operatorName = payload.operator || session.staffName || (session.role === 'staff' ? '当班员工' : session.storeId);
+  const res = applyServerOrderDecision(session.storeId, orderSn, newStatus, rejectReason, operatorName, msg.msg_id || '');
+  if (!res.ok) {
+    replyStatusAck(false, '', res.error || '更新失败');
     return;
   }
-
-  const sourceStoreId = existing.sourceStoreId || msg.source_store_id || payload.source_store_id || '';
-  const targetStoreId = existing.targetStoreId || session.storeId;
-
-  if (existing.targetStoreId !== session.storeId) {
-    log('WARN', `越权状态修改被拦截: ${session.id} store=${session.storeId} orderTarget=${existing.targetStoreId}`);
-    replyStatusAck(false, '', '无权修改其他商户订单');
-    return;
-  }
-
-  if (existing.status === 'Accepted' || existing.status === 'Rejected' || existing.status === 'Cancelled') {
-    log('INFO', `终态锁拦截重复更新: sn=${orderSn} 当前=${existing.status} 请求=${newStatus}`);
+  if (res.alreadyTerminal && res.order) {
     sendJson(session, buildEnvelope('order_status_update', {
       order_sn: orderSn,
-      source_store_id: sourceStoreId,
-      target_store_id: targetStoreId,
-      status: existing.status,
-      reject_reason: existing.data.reject_reason || '',
-      cancel_reason: existing.data.cancel_reason || '',
-      cancelled_at: existing.data.cancelled_at || 0,
-      updated_at: existing.updatedAt
+      source_store_id: res.order.source_store_id || '',
+      target_store_id: res.order.target_store_id || session.storeId,
+      status: res.status,
+      reject_reason: res.order.reject_reason || '',
+      cancel_reason: res.order.cancel_reason || '',
+      cancelled_at: res.order.cancelled_at || 0,
+      updated_at: res.order.updated_at || unixNow()
     }, {
       store_id: 'server',
-      source_store_id: sourceStoreId,
-      target_store_id: targetStoreId
+      source_store_id: res.order.source_store_id || '',
+      target_store_id: res.order.target_store_id || session.storeId
     }));
-    replyStatusAck(true, existing.status, '订单已处于终态，已同步最新状态');
-    return;
   }
-
-  const updatedAt = unixNow();
-  existing.status = newStatus;
-  existing.updatedAt = updatedAt;
-  existing.data.status = newStatus;
-  existing.data.reject_reason = rejectReason;
-  existing.data.updated_at = updatedAt;
-  if (newStatus === 'Accepted') {
-    existing.data.accepted_at = updatedAt;
-  } else if (newStatus === 'Rejected') {
-    existing.data.refund_required_fen = Number(existing.data.total_amount_fen || 0);
-  }
-  appendOrderJournal(existing);
-
-  const notifyMsg = buildEnvelope('order_status_update', {
-    order_sn: orderSn,
-    source_store_id: sourceStoreId,
-    target_store_id: targetStoreId,
-    status: newStatus,
-    reject_reason: rejectReason,
-    operator: payload.operator || session.storeId,
-    updated_at: updatedAt
-  }, {
-    msg_id: msg.msg_id || genMsgId(),
-    store_id: session.storeId,
-    source_store_id: sourceStoreId,
-    target_store_id: targetStoreId,
-    role: session.role
-  });
-
-  let deliveredFrontdesk = 0;
-  for (const client of clients.values()) {
-    if (!client.authenticated) continue;
-    const isSourceFrontdesk = sourceStoreId && client.storeId === sourceStoreId && (client.role === 'frontdesk' || client.role === 'viewer');
-    const isSameMerchant = client.storeId === targetStoreId && client.role === 'merchant';
-    if (isSourceFrontdesk || isSameMerchant) {
-      if (sendJson(client, notifyMsg)) {
-        if (isSourceFrontdesk) deliveredFrontdesk++;
-      }
-    }
-  }
-
-  log('INFO', `订单状态更新: sn=${orderSn} -> ${newStatus} 原因='${rejectReason}' 回传前台数=${deliveredFrontdesk}`);
-  replyStatusAck(true, newStatus, '状态已落盘并广播');
+  replyStatusAck(true, res.status, res.message || '状态已落盘并广播');
 }
 
 function handleCallAlert(session, msg) {
@@ -2086,24 +3285,33 @@ function cancelOrderFromFrontdesk(sourceStoreId, orderSn, reason, extra) {
   let deliveredFrontdesk = 0;
   for (const client of clients.values()) {
     if (!client.authenticated) continue;
-    const isTargetMerchant = tgtId && client.storeId === tgtId && (client.role === 'merchant' || client.role === 'viewer');
+    const isTargetMerchant = tgtId && client.storeId === tgtId && (client.role === 'merchant' || client.role === 'staff' || client.role === 'viewer');
     const isSourceFrontdesk = srcId && client.storeId === srcId && (client.role === 'frontdesk' || client.role === 'viewer');
     if (isTargetMerchant || isSourceFrontdesk) {
       if (sendJson(client, notifyMsg)) {
-        if (isTargetMerchant && client.role === 'merchant') deliveredMerchant++;
+        if (isTargetMerchant && (client.role === 'merchant' || client.role === 'staff')) deliveredMerchant++;
         if (isSourceFrontdesk && client.role === 'frontdesk') deliveredFrontdesk++;
       }
     }
   }
 
-  log('INFO', `前台取消订单: sn=${cleanSn} 原状态=${wasAccepted ? 'Accepted' : 'Pending'} 原因='${cleanReason}' 通知商户数=${deliveredMerchant} 回传前台数=${deliveredFrontdesk}`);
+  log('INFO', `前台取消订单: sn=${cleanSn} 原状态=${wasAccepted ? 'Accepted' : 'Pending'} 原因='${cleanReason}' 通知商户/员工数=${deliveredMerchant} 回传前台数=${deliveredFrontdesk}`);
 
-  // 若是已接单取消或商户当前离线，异步触发商户微信/群机器人紧急停单推送
+  // 若是已接单取消或商户当前离线，异步触发商户/当班员工微信紧急停单推送
   const cancelRule = tgtId ? currentRules.find((r) => r.TargetStoreId === tgtId) : null;
   if (cancelRule && (wasAccepted || deliveredMerchant === 0)) {
     const rtMode = normalizeRealtimePushMode(cancelRule.RealtimePushMode);
     if (rtMode !== 'off') {
-      dailyReport.notifyMerchantRealtimeEvent(cancelRule, 'order_cancelled', existing.data).catch(() => {});
+      const activeWecomTarget = getActiveWecomTargetForRule(cancelRule);
+      const curShift = getStoreCurrentShift(tgtId);
+      const staffUrl = (Array.isArray(cancelRule.StaffMembers) && cancelRule.StaffMembers.length > 0)
+        ? buildActiveStaffUrlForStore(tgtId, curShift ? curShift.staff_name : '', curShift ? curShift.wecom_userid : '')
+        : '';
+      dailyReport.notifyMerchantRealtimeEvent(cancelRule, 'order_cancelled', existing.data, {
+        targetWecomUsers: activeWecomTarget,
+        shortNo: existing.data.short_no || '',
+        staffUrl
+      }).catch(() => {});
     }
   }
 
@@ -2985,6 +4193,116 @@ async function handleMerchantApi(req, res, reqUrl) {
     return;
   }
 
+  if (p === '/api/merchant/settings' && req.method === 'GET') {
+    const cfgView = dailyReport.getPublicConfigView();
+    const base = cfgView.public_base_url || '';
+    const staffToken = matchedRule ? (matchedRule.StaffToken || '') : '';
+    const staffUrl = (base && storeId && staffToken)
+      ? `${base}/staff?store_id=${encodeURIComponent(storeId)}&token=${encodeURIComponent(staffToken)}`
+      : (base && storeId ? `${base}/staff?store_id=${encodeURIComponent(storeId)}` : '');
+    sendJsonResponse(res, 200, {
+      ok: true,
+      store_id: storeId,
+      merchant_name: merchantName,
+      server_auto_accept: Boolean(matchedRule && matchedRule.ServerAutoAccept),
+      notify_owner_on_shift: Boolean(matchedRule && matchedRule.NotifyOwnerOnShift),
+      staff_token: staffToken,
+      staff_url: staffUrl,
+      staff_members: matchedRule && Array.isArray(matchedRule.StaffMembers) ? matchedRule.StaffMembers : [],
+      pause_state: getMerchantPauseState(matchedRule)
+    });
+    return;
+  }
+
+  if (p === '/api/merchant/settings' && req.method === 'POST') {
+    try {
+      if (!matchedRule) {
+        sendJsonResponse(res, 404, { ok: false, error: '未找到合作商户' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body.server_auto_accept !== undefined) {
+        matchedRule.ServerAutoAccept = Boolean(body.server_auto_accept);
+      }
+      if (body.notify_owner_on_shift !== undefined) {
+        matchedRule.NotifyOwnerOnShift = Boolean(body.notify_owner_on_shift);
+      }
+      if (Array.isArray(body.staff_members)) {
+        matchedRule.StaffMembers = normalizeStaffMembers(body.staff_members);
+      }
+      if (body.reset_staff_token) {
+        matchedRule.StaffToken = genStaffToken();
+        // 强制断开当前在线的旧员工 WS 连接，确保离职员工立即失效
+        for (const c of Array.from(clients.values())) {
+          if (c.authenticated && c.role === 'staff' && c.storeId === storeId) {
+            closeClient(c, 1008, 'Staff token reset');
+          }
+        }
+      } else if (!matchedRule.StaffToken && body.ensure_staff_token) {
+        matchedRule.StaffToken = genStaffToken();
+      }
+      saveRules(currentRules);
+      pushMerchantProfiles();
+      const cfgView = dailyReport.getPublicConfigView();
+      const base = cfgView.public_base_url || '';
+      const staffUrl = (base && matchedRule.StaffToken)
+        ? `${base}/staff?store_id=${encodeURIComponent(storeId)}&token=${encodeURIComponent(matchedRule.StaffToken)}`
+        : '';
+      sendJsonResponse(res, 200, {
+        ok: true,
+        store_id: storeId,
+        server_auto_accept: Boolean(matchedRule.ServerAutoAccept),
+        notify_owner_on_shift: Boolean(matchedRule.NotifyOwnerOnShift),
+        staff_token: matchedRule.StaffToken || '',
+        staff_url: staffUrl,
+        staff_members: matchedRule.StaffMembers || []
+      });
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/merchant/shifts' && req.method === 'GET') {
+    const bucket = getStoreShiftBucket(storeId);
+    const cur = bucket.current || null;
+    sendJsonResponse(res, 200, {
+      ok: true,
+      store_id: storeId,
+      shift_current: cur ? {
+        shift_id: cur.shift_id,
+        staff_name: cur.staff_name,
+        wecom_userid: cur.wecom_userid || '',
+        started_at: cur.started_at,
+        stats: computeShiftStats(storeId, cur.started_at, cur.shift_id)
+      } : null,
+      history: (bucket.history || []).slice(0, 50)
+    });
+    return;
+  }
+
+  if (p === '/api/merchant/order-decision' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const resDec = applyServerOrderDecision(storeId, body.order_sn, body.status, body.reject_reason, body.operator || `${merchantName}店长`);
+      sendJsonResponse(res, resDec.ok ? 200 : 400, resDec);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/merchant/pos-recorded' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const resPos = toggleOrderPosRecorded(storeId, body.order_sn, body.recorded, body.operator || `${merchantName}店长`);
+      sendJsonResponse(res, resPos.ok ? 200 : 400, resPos);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   if (p === '/api/merchant/orders' && req.method === 'GET') {
     const result = queryOrders(isolatedParams);
     // 严格传入 null，强制使用网吧总控台保存的抽成方式与标准，禁止商户端传参篡改
@@ -3000,6 +4318,8 @@ async function handleMerchantApi(req, res, reqUrl) {
       commission_per_order_yuan: configuredPerYuan,
       commission_label: configuredLabel,
       delivery_method: configuredDelivery,
+      server_auto_accept: Boolean(matchedRule && matchedRule.ServerAutoAccept),
+      notify_owner_on_shift: Boolean(matchedRule && matchedRule.NotifyOwnerOnShift),
       pause_state: getMerchantPauseState(matchedRule),
       period: result.period,
       summary: result.summary,
@@ -3055,6 +4375,147 @@ async function handleMerchantApi(req, res, reqUrl) {
   }
 
   sendJsonResponse(res, 404, { ok: false, error: '未知商户接口' });
+}
+
+/** 校验员工端 API 鉴权（支持 StaffToken / 短期免登 st / 老板 MerchantToken / 总控 AdminToken） */
+function resolveStaffApiAuth(req, reqUrl, storeId) {
+  const shortTok = String(req.headers['x-staff-short-token'] || reqUrl.searchParams.get('st') || '').trim();
+  if (shortTok) {
+    const v = verifyStaffShortToken(storeId, shortTok);
+    if (v) return { ok: true, staffName: v.staffName || '', wecomUserId: v.wecomUserId || '', via: 'short_token' };
+  }
+  const tok = String(req.headers['x-staff-token'] || req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
+  if (!tok) return { ok: false };
+  const stfTok = getStaffTokenForStore(storeId);
+  if (stfTok && safeTokenEqual(tok, stfTok)) {
+    return { ok: true, staffName: '', wecomUserId: '', via: 'staff_token' };
+  }
+  if (isMerchantTokenAllowed(tok, storeId)) {
+    return { ok: true, staffName: '', wecomUserId: '', via: 'merchant_token' };
+  }
+  const asShort = verifyStaffShortToken(storeId, tok);
+  if (asShort) {
+    return { ok: true, staffName: asShort.staffName || '', wecomUserId: asShort.wecomUserId || '', via: 'short_token' };
+  }
+  return { ok: false };
+}
+
+/** 处理合作商户员工专属接单 API（严禁访问抽成、实结与历史月账） */
+async function handleStaffApi(req, res, reqUrl) {
+  const p = reqUrl.pathname;
+  const ip = getClientIp(req);
+  const storeId = String(reqUrl.searchParams.get('store_id') || req.headers['x-store-id'] || '').trim();
+  if (!storeId || !/^[a-zA-Z0-9_-]+$/.test(storeId)) {
+    sendJsonResponse(res, 400, { ok: false, error: '缺少或无效的 store_id 参数' });
+    return;
+  }
+  const limitScope = `staff:${storeId}`;
+  const lockedSec = isIpLocked(ip, limitScope);
+  if (lockedSec > 0) {
+    sendJsonResponse(res, 429, { ok: false, error: `尝试次数过多，请 ${lockedSec} 秒后再试` });
+    return;
+  }
+
+  const auth = resolveStaffApiAuth(req, reqUrl, storeId);
+  if (!auth.ok) {
+    recordAuthFailure(ip, limitScope);
+    sendJsonResponse(res, 401, { ok: false, error: '员工访问凭据无效或已过期，请从微信通知重新打开或联系店长' });
+    return;
+  }
+  clearAuthFailure(ip, limitScope);
+
+  const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+  if (!rule) {
+    sendJsonResponse(res, 404, { ok: false, error: '未找到合作商户' });
+    return;
+  }
+
+  if (p === '/api/staff/today' && req.method === 'GET') {
+    const data = buildStaffTodayPayload(storeId);
+    data.viewer_staff_name = auth.staffName || '';
+    sendJsonResponse(res, 200, data);
+    return;
+  }
+
+  if (p === '/api/staff/order-decision' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const curShift = getStoreCurrentShift(storeId);
+      const opName = String(body.operator || auth.staffName || (curShift ? curShift.staff_name : '当班员工')).trim();
+      const dec = applyServerOrderDecision(storeId, body.order_sn, body.status, body.reject_reason, opName);
+      if (dec.ok && dec.order) dec.order = buildStaffSafeOrder(dec.order);
+      sendJsonResponse(res, dec.ok ? 200 : 400, dec);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/staff/pos-recorded' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const curShift = getStoreCurrentShift(storeId);
+      const opName = String(body.operator || auth.staffName || (curShift ? curShift.staff_name : '当班员工')).trim();
+      const resPos = toggleOrderPosRecorded(storeId, body.order_sn, body.recorded, opName);
+      sendJsonResponse(res, resPos.ok ? 200 : 400, resPos);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/staff/shift-take' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      let staffName = String(body.staff_name || auth.staffName || '').trim();
+      let wecomUid = auth.wecomUserId || '';
+      if (staffName && Array.isArray(rule.StaffMembers)) {
+        const hit = rule.StaffMembers.find((m) => m && (m.name === staffName || m.wecom_userid === staffName));
+        if (hit) {
+          staffName = hit.name;
+          wecomUid = hit.wecom_userid || wecomUid;
+        }
+      }
+      if (!staffName) {
+        sendJsonResponse(res, 400, { ok: false, error: '请选择或输入接班员工姓名' });
+        return;
+      }
+      const resShift = await performShiftHandover(storeId, staffName, wecomUid);
+      sendJsonResponse(res, resShift.ok ? 200 : 400, resShift);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (p === '/api/staff/settings' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = { ok: true, store_id: storeId };
+      if (body.pause && typeof body.pause === 'object') {
+        const pRes = updateMerchantPauseState(storeId, body.pause);
+        if (!pRes.ok) {
+          sendJsonResponse(res, 400, pRes);
+          return;
+        }
+        out.pause_state = pRes.pause_state;
+      }
+      if (body.server_auto_accept !== undefined) {
+        rule.ServerAutoAccept = Boolean(body.server_auto_accept);
+        saveRules(currentRules);
+        pushMerchantProfiles();
+        out.server_auto_accept = rule.ServerAutoAccept;
+      }
+      if (out.pause_state === undefined) out.pause_state = getMerchantPauseState(rule);
+      if (out.server_auto_accept === undefined) out.server_auto_accept = Boolean(rule.ServerAutoAccept);
+      sendJsonResponse(res, 200, out);
+    } catch (err) {
+      sendJsonResponse(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  sendJsonResponse(res, 404, { ok: false, error: '未知员工接口' });
 }
 
 function isLoopbackIp(ip) {
@@ -3255,6 +4716,7 @@ async function handleAdminApi(req, res, reqUrl) {
       rules_count: currentRules.length,
       history_total: orderCache.size,
       online_clients: onlineClients,
+      recent_availability_events: availabilityEventsLog.slice(0, 20),
       timestamp: unixNow()
     });
     return;
@@ -3306,9 +4768,15 @@ async function handleAdminApi(req, res, reqUrl) {
             }
           }
         }
-        // 启用独立 adminToken 时，为未填密钥的新商户自动签发专属 MerchantToken
+        // 启用独立 adminToken 时，为未填密钥的新商户自动签发专属 MerchantToken 与 StaffToken
         if (!r.MerchantToken && body.auto_generate_tokens !== false && hasDedicatedAdminToken()) {
           r.MerchantToken = (existingRule && existingRule.MerchantToken) ? existingRule.MerchantToken : genMerchantToken();
+        }
+        if (!r.StaffToken && existingRule && existingRule.StaffToken && body.clear_staff_token !== true) {
+          r.StaffToken = existingRule.StaffToken;
+        }
+        if (!r.StaffToken && body.auto_generate_tokens !== false && hasDedicatedAdminToken()) {
+          r.StaffToken = genStaffToken();
         }
       }
 
@@ -3586,6 +5054,17 @@ async function handleAdminApi(req, res, reqUrl) {
       'Cache-Control': 'no-store'
     });
     res.end(csvBytes);
+    return;
+  }
+
+  if (p === '/api/admin/wecom-sync-menu' && req.method === 'POST') {
+    try {
+      const mRes = await dailyReport.syncWeComAppMenu();
+      log('INFO', `同步企微底栏菜单结果: ok=${mRes.ok} errcode=${mRes.errcode !== undefined ? mRes.errcode : '-'} err=${mRes.error || ''}`);
+      sendJsonResponse(res, mRes.ok ? 200 : 400, mRes);
+    } catch (err) {
+      sendJsonResponse(res, 500, { ok: false, error: err.message });
+    }
     return;
   }
 
@@ -4413,6 +5892,7 @@ function handleHttpRequest(req, res) {
       return;
     }
     if (req.method === 'POST') {
+      const chunks = [];
       let bytes = 0;
       let aborted = false;
       req.on('data', (c) => {
@@ -4422,13 +5902,28 @@ function handleHttpRequest(req, res) {
           res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Payload too large');
           req.destroy();
+          return;
         }
+        if (!aborted) chunks.push(c);
       });
       req.on('end', () => {
-        if (!aborted && !res.headersSent) {
+        if (aborted) return;
+        // 第一时间返回 HTTP 200 success，避免企业微信 5 秒超时重试
+        if (!res.headersSent) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('success');
         }
+        const rawXml = Buffer.concat(chunks).toString('utf8');
+        if (!rawXml) return;
+        const dec = dailyReport.decryptWeComPostCallback(reqUrl.searchParams, rawXml);
+        if (!dec.ok) {
+          log('WARN', `企业微信 POST 回调解密失败: ${dec.error}`);
+          return;
+        }
+        log('INFO', `收到企业微信互动回调: from=${dec.msg.from_user} type=${dec.msg.msg_type} event=${dec.msg.event || '-'} key=${dec.msg.event_key || '-'}`);
+        handleWeComIncomingMessage(dec.msg).catch((err) => {
+          log('ERROR', `处理企业微信互动指令异常: ${err.message}`);
+        });
       });
       req.on('error', () => {
         if (!res.headersSent) {
@@ -4480,6 +5975,21 @@ function handleHttpRequest(req, res) {
         sendJsonResponse(res, 500, { ok: false, error: '服务器内部错误' });
       }
     });
+    return;
+  }
+
+  if (reqUrl.pathname.startsWith('/api/staff/')) {
+    handleStaffApi(req, res, reqUrl).catch((err) => {
+      log('ERROR', `员工接口未捕获异常: ${err.message}`);
+      if (!res.headersSent) {
+        sendJsonResponse(res, 500, { ok: false, error: '服务器内部错误' });
+      }
+    });
+    return;
+  }
+
+  if (reqUrl.pathname === '/staff') {
+    serveHtml(res, STAFF_HTML_PATH, 'staff.html not found');
     return;
   }
 
@@ -4574,6 +6084,8 @@ function handleUpgrade(req, socket) {
     authenticated: false,
     storeId: '',
     role: '',
+    clientKind: '',
+    userAgent: String(req.headers['user-agent'] || ''),
     connectedAt: nowMs,
     lastSeen: nowMs,
     closed: false
@@ -4589,11 +6101,13 @@ function handleUpgrade(req, socket) {
   }
 
   const token = (reqUrl && reqUrl.searchParams.get('token')) || req.headers['x-auth-token'] || '';
+  const shortTok = (reqUrl && reqUrl.searchParams.get('st')) || '';
   const storeId = (reqUrl && reqUrl.searchParams.get('store_id')) || req.headers['x-store-id'] || '';
   const role = (reqUrl && reqUrl.searchParams.get('role')) || req.headers['x-role'] || '';
+  const clientKind = (reqUrl && reqUrl.searchParams.get('client_kind')) || '';
 
-  if (token || storeId || role) {
-    tryAuthenticate(session, token, storeId, role);
+  if (token || shortTok || storeId || role) {
+    tryAuthenticate(session, token, storeId, role, { clientKind, shortToken: shortTok });
   }
 }
 
@@ -4638,22 +6152,92 @@ const heartbeatTimer = setInterval(() => {
   if (journalLineCount > Math.max(5000, orderCache.size * 2.2)) {
     compactOrderJournal();
   }
-  // 定时暂停接单到期自动恢复
+  // 定时暂停接单到期自动恢复 + 广播前台提醒
   const nowSec = unixNow();
-  let pauseExpiredAny = false;
+  const expiredStores = [];
   for (const r of currentRules) {
     if (r.PauseAcceptMode === 'timed' && r.PauseAcceptUntil > 0 && r.PauseAcceptUntil <= nowSec) {
       r.PauseAcceptMode = '';
       r.PauseAcceptUntil = 0;
       r.PauseAcceptReason = '';
-      pauseExpiredAny = true;
+      expiredStores.push(r.TargetStoreId);
       log('INFO', `商户定时暂停接单已到期，自动恢复接单: store=${r.TargetStoreId}`);
     }
   }
-  if (pauseExpiredAny) {
+  if (expiredStores.length > 0) {
     saveRules(currentRules);
     pushMerchantProfiles();
     pushRulesToFrontdesk(null);
+    for (const sid of expiredStores) {
+      broadcastMerchantAvailability(sid, true, 'resumed', '定时暂停已到期，自动恢复接单');
+    }
+  }
+
+  // 巡检网吧前台上下线提醒确认队列：超过 3 分钟未确认自动通过企业微信提醒老板
+  const bossWeComUid = dailyReport.getPublicConfigView().wecom_boss_userid || '';
+  for (const [evId, rec] of Array.from(pendingAvailabilityAcks.entries())) {
+    if (rec.acked) {
+      pendingAvailabilityAcks.delete(evId);
+      continue;
+    }
+    const waitSec = nowSec - Number(rec.created_at || 0);
+    if (waitSec >= AVAILABILITY_ACK_BOSS_ALERT_SEC && !rec.boss_notified) {
+      rec.boss_notified = true;
+      pendingAvailabilityAcks.delete(evId);
+      const actWord = rec.available ? '已上线/恢复接单' : '已下线/停止接单';
+      const opWord = rec.available ? '恢复上架' : '下架商品';
+      const warnText = `⚠️【网吧前台未确认】合作商户「${rec.merchant_name}」${actWord}已超过 3 分钟，网吧前台尚未点击确认${opWord}，请及时核查！`;
+      log('WARN', warnText);
+      if (bossWeComUid && dailyReport.getPublicConfigView().has_wecom_secret) {
+        dailyReport.sendWeComCustomText(bossWeComUid, '', warnText).catch((err) => {
+          log('WARN', `发送前台未确认老板告警失败: ${err.message}`);
+        });
+      }
+    } else if (waitSec > 900) {
+      pendingAvailabilityAcks.delete(evId);
+    }
+  }
+
+  // 防漏单阶梯催单：45 秒未接二次催当班人，90 秒未接全店员工兜底推送（仅对配置了企微员工的商户生效）
+  for (const entry of orderCache.values()) {
+    if (entry.status !== 'Pending' || !entry.data || !entry.targetStoreId) continue;
+    const ageSec = nowSec - Number(entry.data.created_at || 0);
+    if (ageSec < 45 || ageSec > 600) continue;
+    const rule = currentRules.find((r) => r.TargetStoreId === entry.targetStoreId);
+    if (!rule) continue;
+    const staffAll = getAllStaffWecomUsers(rule);
+    const activeTarget = getActiveWecomTargetForRule(rule);
+    if (!activeTarget && !staffAll) continue;
+    const hasWecomCfg = Boolean(dailyReport.getPublicConfigView().has_wecom_secret);
+    if (!hasWecomCfg) continue;
+    const curShift = getStoreCurrentShift(entry.targetStoreId);
+    const staffUrl = (Array.isArray(rule.StaffMembers) && rule.StaffMembers.length > 0)
+      ? buildActiveStaffUrlForStore(entry.targetStoreId, curShift ? curShift.staff_name : '', curShift ? curShift.wecom_userid : '')
+      : '';
+
+    if (ageSec >= 90 && !entry.reminded90) {
+      entry.reminded90 = true;
+      entry.reminded45 = true;
+      const fallbackUsers = staffAll || activeTarget;
+      dailyReport.notifyMerchantRealtimeEvent(rule, 'order_remind', entry.data, {
+        targetWecomUsers: fallbackUsers,
+        shortNo: entry.data.short_no || '',
+        staffUrl,
+        reminderTag: 'r90',
+        reminderTitle: `🚨【全店兜底催单 #${entry.data.short_no || '-'}】${rule.MerchantName} 已超时 90 秒！`,
+        reminderBody: '订单等待超过 90 秒仍无人接单！已抄送全店员工兜底，请立即回复 1 接单或点链接处理！'
+      }).catch(() => {});
+    } else if (ageSec >= 45 && !entry.reminded45) {
+      entry.reminded45 = true;
+      dailyReport.notifyMerchantRealtimeEvent(rule, 'order_remind', entry.data, {
+        targetWecomUsers: activeTarget || staffAll,
+        shortNo: entry.data.short_no || '',
+        staffUrl,
+        reminderTag: 'r45',
+        reminderTitle: `⚠️【二次催单 #${entry.data.short_no || '-'}】${rule.MerchantName} 等待 45 秒未接`,
+        reminderBody: '订单等待超过 45 秒尚未接单，请当班同事尽快回复 1 接单或回复 0 原因拒单！'
+      }).catch(() => {});
+    }
   }
 }, config.heartbeatCheckIntervalMs || 10000);
 heartbeatTimer.unref();

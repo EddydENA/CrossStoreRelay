@@ -93,6 +93,16 @@ namespace CrossStoreRelay.Client.Core
             EnqueueFile(_files.OrderCancelled);
         }
 
+        public void EnqueueMerchantOffline()
+        {
+            EnqueueFile(_files.MerchantOffline);
+        }
+
+        public void EnqueueMerchantOnline()
+        {
+            EnqueueFile(_files.MerchantOnline);
+        }
+
         public void EnqueueFile(string fileName)
         {
             if (!_running || !_enabled || string.IsNullOrEmpty(fileName)) return;
@@ -152,6 +162,8 @@ namespace CrossStoreRelay.Client.Core
                 EnsureWave(_files.MerchantAccepted, new int[] { 587, 784 }, 150);
                 EnsureWave(_files.MerchantRejected, new int[] { 392, 294 }, 180);
                 EnsureWave(_files.OrderCancelled, new int[] { 660, 440, 330 }, 180);
+                EnsureWave(_files.MerchantOffline, new int[] { 523, 392, 294, 294 }, 220);
+                EnsureWave(_files.MerchantOnline, new int[] { 440, 554, 659, 880 }, 160);
             }
             catch (Exception ex)
             {

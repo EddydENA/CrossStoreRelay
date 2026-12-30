@@ -261,6 +261,15 @@ function buildMerchantViewUrl(publicBaseUrl, storeId) {
   return `${base}/merchant?store_id=${encodeURIComponent(storeId)}`;
 }
 
+/** 构造员工端接单查看链接（支持附带短期免密签名 st） */
+function buildStaffViewUrl(publicBaseUrl, storeId, shortToken) {
+  const base = normalizeBaseUrl(publicBaseUrl);
+  if (!base || !storeId) return '';
+  const qs = [`store_id=${encodeURIComponent(storeId)}`];
+  if (shortToken) qs.push(`st=${encodeURIComponent(shortToken)}`);
+  return `${base}/staff?${qs.join('&')}`;
+}
+
 /** 构造老板后台链接（不携带任何密钥） */
 function buildAdminViewUrl(publicBaseUrl) {
   const base = normalizeBaseUrl(publicBaseUrl);
@@ -416,7 +425,8 @@ function createDailyReportManager(deps) {
     pushplusUrl: 'https://www.pushplus.plus/send',
     wxpusherUrl: 'https://wxpusher.zjiecode.com/api/send/message',
     wecomTokenUrl: 'https://qyapi.weixin.qq.com/cgi-bin/gettoken',
-    wecomSendMsgUrl: 'https://qyapi.weixin.qq.com/cgi-bin/message/send'
+    wecomSendMsgUrl: 'https://qyapi.weixin.qq.com/cgi-bin/message/send',
+    wecomMenuUrl: 'https://qyapi.weixin.qq.com/cgi-bin/menu/create'
   }, deps.endpoints || {});
 
   // tenant_access_token 内存缓存
@@ -800,11 +810,19 @@ function createDailyReportManager(deps) {
     throw new Error('企业微信发送失败：重试后仍未成功');
   }
 
-  /**
-   * 校验企业微信「接收消息服务器 URL」GET 握手请求（SHA1 定长签名比对 + AES-256-CBC 解密 echostr）
-   * @param {URLSearchParams|object} query
-   */
-  function verifyWeComCallback(query) {
+  /** 抽取 XML 标签文本（兼容 CDATA 与纯文本节点） */
+  function extractXmlTag(xml, tagName) {
+    const s = String(xml || '');
+    const cdataRe = new RegExp(`<${tagName}>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*</${tagName}>`, 'i');
+    const cm = cdataRe.exec(s);
+    if (cm) return cm[1];
+    const plainRe = new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`, 'i');
+    const pm = plainRe.exec(s);
+    return pm ? pm[1].trim() : '';
+  }
+
+  /** 校验签名并解密企业微信 AES-256-CBC 密文 */
+  function verifyAndDecryptWeComCipher(query, cipherBase64) {
     const readParam = (k) => {
       if (!query) return '';
       if (typeof query.get === 'function') return String(query.get(k) || '');
@@ -813,7 +831,7 @@ function createDailyReportManager(deps) {
     const msgSignature = readParam('msg_signature').trim();
     const timestamp = readParam('timestamp').trim();
     const nonce = readParam('nonce').trim();
-    const echostr = readParam('echostr').trim();
+    const encrypt = String(cipherBase64 || '').trim();
 
     const cbToken = String(reportConfig.wecom_cb_token || '').trim();
     const aesKeyStr = String(reportConfig.wecom_cb_aes_key || '').trim();
@@ -822,13 +840,13 @@ function createDailyReportManager(deps) {
     if (!cbToken || aesKeyStr.length !== 43) {
       return { ok: false, status: 400, error: '未配置企业微信回调 Token 或 EncodingAESKey' };
     }
-    if (!msgSignature || !timestamp || !nonce || !echostr) {
+    if (!msgSignature || !timestamp || !nonce || !encrypt) {
       return { ok: false, status: 400, error: '缺少企业微信回调校验参数' };
     }
 
     const expectedSig = crypto
       .createHash('sha1')
-      .update([cbToken, timestamp, nonce, echostr].sort().join(''), 'utf8')
+      .update([cbToken, timestamp, nonce, encrypt].sort().join(''), 'utf8')
       .digest('hex');
 
     const sigBuf = Buffer.from(msgSignature.toLowerCase(), 'utf8');
@@ -844,12 +862,12 @@ function createDailyReportManager(deps) {
         return { ok: false, status: 400, error: 'EncodingAESKey 解码长度无效' };
       }
       const iv = key.subarray(0, 16);
-      const cipherBuf = Buffer.from(echostr, 'base64');
+      const cipherBuf = Buffer.from(encrypt, 'base64');
       const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
       decipher.setAutoPadding(false);
       plainBuf = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
     } catch (err) {
-      return { ok: false, status: 403, error: 'echostr 解密失败' };
+      return { ok: false, status: 403, error: '回调密文解密失败' };
     }
 
     if (!plainBuf || plainBuf.length < 21) {
@@ -877,7 +895,129 @@ function createDailyReportManager(deps) {
     if (expectedCorpId && receiveId !== expectedCorpId) {
       return { ok: false, status: 403, error: 'receiveId 与当前 CorpID 不匹配' };
     }
-    return { ok: true, status: 200, echostr: msgText };
+    return { ok: true, status: 200, text: msgText };
+  }
+
+  /**
+   * 校验企业微信「接收消息服务器 URL」GET 握手请求（SHA1 定长签名比对 + AES-256-CBC 解密 echostr）
+   * @param {URLSearchParams|object} query
+   */
+  function verifyWeComCallback(query) {
+    const readParam = (k) => {
+      if (!query) return '';
+      if (typeof query.get === 'function') return String(query.get(k) || '');
+      return String(query[k] || '');
+    };
+    const res = verifyAndDecryptWeComCipher(query, readParam('echostr').trim());
+    if (!res.ok) return res;
+    return { ok: true, status: 200, echostr: res.text };
+  }
+
+  /**
+   * 校验并解密企业微信 POST 回调 XML（文本消息与底部自定义菜单点击事件）
+   * @param {URLSearchParams|object} query
+   * @param {string} rawXml
+   */
+  function decryptWeComPostCallback(query, rawXml) {
+    const encrypt = extractXmlTag(rawXml, 'Encrypt');
+    if (!encrypt) {
+      return { ok: false, status: 400, error: 'POST XML 缺少 Encrypt 字段' };
+    }
+    const res = verifyAndDecryptWeComCipher(query, encrypt);
+    if (!res.ok) return res;
+    const xml = res.text;
+    return {
+      ok: true,
+      status: 200,
+      raw_xml: xml,
+      msg: {
+        to_user: extractXmlTag(xml, 'ToUserName'),
+        from_user: extractXmlTag(xml, 'FromUserName'),
+        create_time: parseInt(extractXmlTag(xml, 'CreateTime'), 10) || 0,
+        msg_type: extractXmlTag(xml, 'MsgType').toLowerCase(),
+        content: extractXmlTag(xml, 'Content'),
+        event: extractXmlTag(xml, 'Event').toLowerCase(),
+        event_key: extractXmlTag(xml, 'EventKey'),
+        msg_id: extractXmlTag(xml, 'MsgId'),
+        agent_id: extractXmlTag(xml, 'AgentID')
+      }
+    };
+  }
+
+  /** 向指定企业微信 UserID（支持 id1|id2 多人）发送自定义纯文本消息 */
+  async function sendWeComCustomText(toUser, title, text, timeoutMs) {
+    return sendWeComMessage(
+      reportConfig.wecom_corp_id,
+      reportConfig.wecom_agent_id,
+      reportConfig.wecom_corp_secret,
+      toUser,
+      title,
+      text,
+      timeoutMs || 6000
+    );
+  }
+
+  /** 同步企业微信自建应用底部 3 栏二级自定义菜单（兼容个人微信插件） */
+  async function syncWeComAppMenu(timeoutMs) {
+    const cid = String(reportConfig.wecom_corp_id || '').trim();
+    const aid = parseInt(String(reportConfig.wecom_agent_id || '').trim(), 10);
+    const sec = String(reportConfig.wecom_corp_secret || '').trim();
+    if (!cid || !sec || !Number.isFinite(aid) || aid <= 0) {
+      return { ok: false, error: '尚未配置完整的企业微信 CorpID、AgentId 或 Secret' };
+    }
+    const menuPayload = {
+      button: [
+        {
+          name: '老板查账',
+          sub_button: [
+            { type: 'click', name: '今日日报', key: 'CMD_BOSS_TODAY' },
+            { type: 'click', name: '昨日日报', key: 'CMD_BOSS_YESTERDAY' },
+            { type: 'click', name: '本月报表', key: 'CMD_BOSS_MONTH' },
+            { type: 'click', name: '最近10单', key: 'CMD_BOSS_RECENT10' },
+            { type: 'click', name: '商户与后台', key: 'CMD_BOSS_MERCHANTS' }
+          ]
+        },
+        {
+          name: '员工班次',
+          sub_button: [
+            { type: 'click', name: '本班流水', key: 'CMD_SHIFT_SUMMARY' },
+            { type: 'click', name: '我来接班', key: 'CMD_TAKE_SHIFT' },
+            { type: 'click', name: '待接订单', key: 'CMD_PENDING_ORDERS' },
+            { type: 'click', name: '打开员工页', key: 'CMD_OPEN_STAFF_PAGE' }
+          ]
+        },
+        {
+          name: '快捷操作',
+          sub_button: [
+            { type: 'click', name: '一键接单', key: 'CMD_QUICK_ACCEPT' },
+            { type: 'click', name: '快捷拒单', key: 'CMD_QUICK_REJECT' },
+            { type: 'click', name: '暂停30分', key: 'CMD_PAUSE_30' },
+            { type: 'click', name: '打烊停单', key: 'CMD_PAUSE_CLOSE' },
+            { type: 'click', name: '恢复接单', key: 'CMD_RESUME_ACCEPT' }
+          ]
+        }
+      ]
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getWeComAccessToken(cid, sec, attempt > 0, timeoutMs);
+      const url = `${endpoints.wecomMenuUrl}?access_token=${encodeURIComponent(token)}&agentid=${encodeURIComponent(String(aid))}`;
+      const resp = await postJson(url, menuPayload, null, timeoutMs || 8000);
+      const j = resp.json || {};
+      if (resp.status < 200 || resp.status >= 300) {
+        return { ok: false, error: `同步菜单 HTTP 失败: ${resp.status}` };
+      }
+      const ec = Number(j.errcode);
+      if (ec === 0) {
+        return { ok: true, errcode: 0, errmsg: j.errmsg || 'ok', menu: menuPayload.button };
+      }
+      if ((ec === 42001 || ec === 40014) && attempt === 0) {
+        wecomTokenCache.token = '';
+        wecomTokenCache.expireAtMs = 0;
+        continue;
+      }
+      return { ok: false, errcode: ec, error: formatWeComError(ec, j.errmsg) };
+    }
+    return { ok: false, error: '同步企微菜单失败：重试后仍未成功' };
   }
 
   function appendPushLog(entry) {
@@ -1304,20 +1444,29 @@ function createDailyReportManager(deps) {
   const realtimePushCache = new Map();
 
   /**
-   * 向合作商户异步推送实时来新单或紧急停单提醒（复用 PushPlus / WxPusher / 群 Webhook）
+   * 向合作商户异步推送实时来新单、催单或紧急停单提醒（复用 WeCom / PushPlus / WxPusher / 群 Webhook）
    * 绝不抛出未捕获异常阻塞主下单链路，超时控制在 6 秒内。
    * @param {object} rule 合作商户规则
-   * @param {'order_new'|'order_cancelled'} eventType 事件类型
+   * @param {'order_new'|'order_cancelled'|'order_remind'} eventType 事件类型
    * @param {object} order 订单对象
+   * @param {object} [opts] 可选扩展：{ targetWecomUsers, shortNo, staffUrl, serverAutoAccepted, reminderTag, reminderTitle, reminderBody }
    */
-  async function notifyMerchantRealtimeEvent(rule, eventType, order) {
+  async function notifyMerchantRealtimeEvent(rule, eventType, order, opts) {
     try {
       if (!rule || !order || !order.order_sn) return { ok: false, skipped: true };
+      const options = opts && typeof opts === 'object' ? opts : {};
       const pushType = String(rule.DailyPushType || '').trim().toLowerCase();
-      const pushTarget = String(rule.DailyPushTarget || '').trim();
-      if (!pushType || !pushTarget) return { ok: false, skipped: true };
+      const defaultTarget = String(rule.DailyPushTarget || '').trim();
+      const targetWecomUsers = String(options.targetWecomUsers || '').trim();
 
-      const dedupKey = `${order.order_sn}:${eventType}`;
+      // 若指定了员工当班企业微信 UserID，优先走企业微信私聊直达员工（隔离老板）
+      const effPushType = (targetWecomUsers && reportConfig.wecom_corp_id && reportConfig.wecom_agent_id && reportConfig.wecom_corp_secret)
+        ? 'wecom'
+        : pushType;
+      const effTarget = (effPushType === 'wecom' && targetWecomUsers) ? targetWecomUsers : defaultTarget;
+      if (!effPushType || !effTarget) return { ok: false, skipped: true };
+
+      const dedupKey = `${order.order_sn}:${eventType}:${options.reminderTag || ''}`;
       const now = Date.now();
       const prevAt = realtimePushCache.get(dedupKey) || 0;
       if (now - prevAt < 60000) {
@@ -1332,54 +1481,84 @@ function createDailyReportManager(deps) {
 
       const merchantName = rule.MerchantName || rule.TargetStoreId || '合作商户';
       const seat = order.computer_name || '吧台';
+      const shortNo = String(options.shortNo || order.short_no || '').trim();
+      const tagNo = shortNo ? ` #${shortNo}` : '';
       const itemsText = Array.isArray(order.items) && order.items.length > 0
         ? order.items.map((it) => `${it.name || ''}×${it.amount || 1}`).join('、')
         : '（无明细）';
       const isCancel = eventType === 'order_cancelled';
-      const title = isCancel
-        ? `【紧急停单】${merchantName} · ${seat} 已取消`
-        : `【新点单】${merchantName} · ${seat} ¥${fenToYuan(order.total_amount_fen)}`;
+      const isRemind = eventType === 'order_remind';
+      const isAutoAcc = Boolean(options.serverAutoAccepted || order.server_auto_accepted);
 
-      const lines = [
-        isCancel ? '⚠ 前台已强制取消订单，请立即核对并停止制作！' : `收到来自 ${brandName} 的新订单，请及时接单制作！`,
-        `机位/桌号：${seat}`,
-        `订单号：${order.order_sn}`,
-        `菜品明细：${itemsText}`,
-        `订单金额：¥${fenToYuan(order.total_amount_fen)}`
-      ];
+      let title;
+      if (isCancel) {
+        title = `【紧急停单${tagNo}】${merchantName} · ${seat} 已取消`;
+      } else if (isRemind) {
+        title = options.reminderTitle || `⚠️【紧急催单${tagNo}】${merchantName} · ${seat} 未接单`;
+      } else if (isAutoAcc) {
+        title = `✅【自动已接单${tagNo}】${merchantName} · ${seat} ¥${fenToYuan(order.total_amount_fen)}`;
+      } else {
+        title = `【新订单${tagNo}】${merchantName} · ${seat} ¥${fenToYuan(order.total_amount_fen)}`;
+      }
+
+      const lines = [];
+      if (isCancel) {
+        lines.push('⚠ 前台已强制取消订单，请立即核对并停止制作！');
+      } else if (isRemind) {
+        lines.push(options.reminderBody || '订单等待接单已超时，请立即处理！');
+      } else if (isAutoAcc) {
+        lines.push('系统已自动接单，请尽快制作！（如缺料，3 分钟内可回 0 原因 撤回拒单）');
+      } else {
+        lines.push(`收到来自 ${brandName} 的新订单，请及时接单制作！`);
+      }
+      lines.push(`机位/桌号：${seat}`);
+      lines.push(`商品明细：${itemsText}`);
+      lines.push(`订单金额：¥${fenToYuan(order.total_amount_fen)}`);
       if (isCancel) {
         lines.push(`原状态：${order.was_accepted ? '已接单（务必停做！）' : '待接单'}`);
         lines.push(`取消原因：${order.cancel_reason || '前台取消订单'}`);
       } else if (order.remark) {
         lines.push(`顾客备注：${order.remark}`);
       }
-      const mUrl = buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
-      if (mUrl) {
-        lines.push(`点击打开接单页：${mUrl}`);
+
+      // 纯文本快捷回复指引（个人微信插件 100% 原生兼容）
+      if (effPushType === 'wecom' && !isCancel) {
+        if (isAutoAcc) {
+          lines.push(`▶ 缺料撤回：回「拒单${shortNo ? ' ' + shortNo : ''} 原因」或「0 原因」`);
+        } else {
+          lines.push(`▶ 接单：直接回 1 或「接单${shortNo ? ' ' + shortNo : ''}」`);
+          lines.push(`▶ 拒单：回「0 原因」或「拒单${shortNo ? ' ' + shortNo : ''} 原因」`);
+        }
+      }
+
+      const staffUrl = String(options.staffUrl || '').trim();
+      const linkUrl = staffUrl || buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
+      if (linkUrl) {
+        lines.push(staffUrl ? `接单页（免密直达）：\n${staffUrl}` : `点击打开接单页：\n${linkUrl}`);
       }
       const text = lines.join('\n');
 
-      if (pushType === 'wecom') {
+      if (effPushType === 'wecom') {
         await sendWeComMessage(
           reportConfig.wecom_corp_id,
           reportConfig.wecom_agent_id,
           reportConfig.wecom_corp_secret,
-          pushTarget,
+          effTarget,
           title,
           text,
           6000
         );
-      } else if (pushType === 'pushplus') {
-        await sendPushPlus(pushTarget, title, text, 6000);
-      } else if (pushType === 'wxpusher') {
-        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, 6000, mUrl);
-      } else if (pushType === 'webhook') {
-        await sendWebhookText(pushTarget, title, text, 6000);
+      } else if (effPushType === 'pushplus') {
+        await sendPushPlus(effTarget, title, text, 6000);
+      } else if (effPushType === 'wxpusher') {
+        await sendWxPusher(reportConfig.wxpusher_app_token, effTarget, title, text, 6000, linkUrl);
+      } else if (effPushType === 'webhook') {
+        await sendWebhookText(effTarget, title, text, 6000);
       } else {
         return { ok: false, skipped: true };
       }
-      log('INFO', `实时商户推送成功: store=${rule.TargetStoreId} event=${eventType} sn=${order.order_sn} ch=${pushType}`);
-      return { ok: true, channel: pushType };
+      log('INFO', `实时商户推送成功: store=${rule.TargetStoreId} event=${eventType} sn=${order.order_sn} ch=${effPushType} target=${effTarget}`);
+      return { ok: true, channel: effPushType, target: effTarget };
     } catch (err) {
       log('WARN', `实时商户推送失败: store=${rule && rule.TargetStoreId} event=${eventType} sn=${order && order.order_sn}: ${err.message}`);
       return { ok: false, error: err.message };
@@ -1391,6 +1570,50 @@ function createDailyReportManager(deps) {
     updateConfig,
     bindBossOpenId,
     buildBossQueryReport,
+    buildMerchantQueryReport: async (rule, dateStr) => sendMerchantDailyReport(rule, dateStr, true),
+    buildMerchantTextOnly: (rule, dateStr) => {
+      const monthStr = String(dateStr).slice(0, 7);
+      const dayRes = queryOrders(new URLSearchParams({ from: dateStr, to: dateStr, merchant: rule.TargetStoreId }));
+      const dayStlAll = buildSettlementSummary(dayRes.orders, null);
+      const dayStl = dayStlAll.by_merchant[0] || {};
+      const monthRes = queryOrders(new URLSearchParams({ month: monthStr, merchant: rule.TargetStoreId }));
+      const monthStlAll = buildSettlementSummary(monthRes.orders, null);
+      const monthStl = monthStlAll.by_merchant[0] || {};
+      return buildMerchantReportText({
+        brandName,
+        merchantName: rule.MerchantName,
+        storeId: rule.TargetStoreId,
+        dateLabel: dateStr,
+        summary: dayRes.summary,
+        daySettlement: dayStl,
+        monthSettlement: monthStl,
+        dishStats: buildDishStats(dayRes.orders),
+        publicBaseUrl: reportConfig.public_base_url
+      });
+    },
+    buildMerchantMonthTextOnly: (rule, monthStr) => {
+      const mStr = monthStr || getBeijingNowParts().monthStr;
+      const mRes = queryOrders(new URLSearchParams({ month: mStr, merchant: rule.TargetStoreId }));
+      const mStlAll = buildSettlementSummary(mRes.orders, null);
+      const mStl = mStlAll.by_merchant[0] || {};
+      const s = mRes.summary || {};
+      const lines = [
+        `【${brandName} · ${rule.MerchantName} 本月报表】`,
+        `统计月份：${mStr}`,
+        `订单统计：已接 ${s.accepted_count || 0} 笔 / 拒单 ${s.rejected_count || 0} 笔 / 取消 ${s.cancelled_count || 0} 笔`,
+        `累计成交额：¥${fenToYuan(mStl.gross_amount_fen !== undefined ? mStl.gross_amount_fen : s.accepted_amount_fen)}`,
+        `抽成扣除：-¥${fenToYuan(mStl.commission_amount_fen || 0)}${mStl.commission_label ? '（' + mStl.commission_label + '）' : ''}`,
+        `累计实结金额：¥${fenToYuan(mStl.net_settlement_fen || 0)}`
+      ];
+      const top = buildDishStats(mRes.orders);
+      if (Array.isArray(top) && top.length > 0) {
+        lines.push('--- 本月热销 Top 5 ---');
+        lines.push(formatTopDishes(top, 5));
+      }
+      const mUrl = buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
+      if (mUrl) lines.push(`老板对账明细：\n${mUrl}`);
+      return lines.join('\n');
+    },
     triggerDailyReport,
     checkSchedule,
     notifyMerchantRealtimeEvent,
@@ -1399,7 +1622,10 @@ function createDailyReportManager(deps) {
     sendPushPlus,
     sendWxPusher,
     sendWeComMessage,
-    verifyWeComCallback
+    sendWeComCustomText,
+    verifyWeComCallback,
+    decryptWeComPostCallback,
+    syncWeComAppMenu
   };
 }
 
@@ -1411,5 +1637,6 @@ module.exports = {
   normalizeDailyPushPeriod,
   resolveReportDateStr,
   buildBossReportText,
-  buildMerchantReportText
+  buildMerchantReportText,
+  buildStaffViewUrl
 };

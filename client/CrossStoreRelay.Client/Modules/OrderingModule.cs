@@ -64,6 +64,23 @@ namespace CrossStoreRelay.Client.Modules
         public event Action<int> CloudRulesSynced;
         public event Action<string> PrintFeedback;
         public event Action MerchantPauseChanged;
+        // 参数：eventId, storeId, merchantName, available, eventKind, reason
+        public event Action<string, string, string, bool, string, string> MerchantAvailabilityChanged;
+
+        /// <summary>
+        /// 前台员工手动点击确认「已去收银系统下架/恢复上架」后回传确认回执至云端留痕。
+        /// </summary>
+        public void AcknowledgeMerchantAvailability(string eventId, string storeId, bool available)
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["event_id"] = eventId ?? "";
+            payload["store_id"] = storeId ?? "";
+            payload["available"] = available;
+            payload["acked_at"] = JsonHelper.UnixNow();
+            ProtocolMessage msg = ProtocolMessage.Create("merchant_availability_ack", _config.StoreId, _config.Role, payload);
+            _core.SendOrEnqueue(msg);
+            Logger.Info("已回传商户上下线人工确认回执: event_id=" + (eventId ?? "") + " store=" + (storeId ?? "") + " available=" + available);
+        }
 
         private string _merchantPauseMode = "";
         private long _merchantPauseUntil = 0;
@@ -1449,6 +1466,22 @@ namespace CrossStoreRelay.Client.Modules
             else if (msg.type == "auth_ok" || msg.type == "merchant_profile_sync" || msg.type == "merchant_pause_ack")
             {
                 ApplyPauseStateFromDict(msg.payload);
+            }
+            else if (msg.type == "merchant_availability_changed")
+            {
+                if (!string.Equals(_config.Role, "frontdesk", StringComparison.OrdinalIgnoreCase)) return;
+                string evId = JsonHelper.GetString(msg.payload, "event_id");
+                string mStoreId = JsonHelper.GetString(msg.payload, "store_id");
+                string mName = JsonHelper.GetString(msg.payload, "merchant_name");
+                if (string.IsNullOrEmpty(mName)) mName = mStoreId;
+                bool available = JsonHelper.GetBool(msg.payload, "available", true);
+                string evKind = JsonHelper.GetString(msg.payload, "event_kind");
+                string evReason = JsonHelper.GetString(msg.payload, "reason");
+                Logger.Info("收到合作商户上下线通知: event_id=" + evId + " store=" + mStoreId + " name=" + mName + " available=" + available + " kind=" + evKind + " reason=" + evReason);
+                if (available) _core.Audio.EnqueueMerchantOnline();
+                else _core.Audio.EnqueueMerchantOffline();
+                Action<string, string, string, bool, string, string> availHandler = MerchantAvailabilityChanged;
+                if (availHandler != null) availHandler(evId, mStoreId, mName, available, evKind, evReason);
             }
             else if (msg.type == "config_sync")
             {

@@ -542,7 +542,10 @@
           </div>
           <div style="font-size:12px;color:#1e3a8a;background:#dbeafe;border-radius:6px;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <span>回调验证 URL：<code id="rpWeComCbUrl" style="background:#fff;padding:1px 6px;border-radius:4px;"></code> ｜ 配置好「企业可信 IP」后，各合作商户微信扫码关注「微信插件」并在商户规则填入各自 UserID 即可免装 App 收单。</span>
-            <button type="button" class="btn btn-sm" id="btnCopyWeComCbUrl">复制 URL</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="btnCopyWeComCbUrl">复制 URL</button>
+              <button type="button" class="btn btn-green btn-sm" id="btnSyncWeComMenu">同步企微底栏菜单</button>
+            </div>
           </div>
         </div>
         <div class="form-row">
@@ -719,6 +722,31 @@
           <option value="always">每笔新单与紧急停单均推送</option>
           <option value="off">关闭实时推送（仅发每日对账单）</option>
         </select>
+      </div>
+      <div class="form-grid2" style="margin-top:8px;border-top:1px dashed #cbd5e1;padding-top:10px;">
+        <div class="form-row">
+          <label>员工端专属密钥（StaffToken，仅访问今日接单页 /staff，看不到账单）</label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="rmStaffToken" placeholder="留空保存时自动生成" style="flex:1;" />
+            <button type="button" class="btn btn-gray btn-sm" id="btnGenStaffToken">随机生成</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>桌面端离线告警监测（防止纯微信接单店误报掉线）</label>
+          <select id="rmTrackDesktopOnline" style="width:100%;">
+            <option value="auto">智能（连过桌面端则监测，纯微信店不报）</option>
+            <option value="true">强制监测（桌面端断线60秒告警前台）</option>
+            <option value="false">关闭监测（纯手机/微信接单店）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>前台员工名单（用于微信精准推送给当班员工与一键交接班；每行一个：<code>姓名,企微UserID</code>）</label>
+        <textarea id="rmStaffMembers" rows="3" placeholder="例如：&#10;小张,staff_01&#10;小李,staff_02" style="width:100%;font-size:12px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;"></textarea>
+      </div>
+      <div class="form-row" style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;">
+        <label style="cursor:pointer;"><input type="checkbox" id="rmServerAutoAccept" /> 云端自动接单（3分钟内可撤回拒单）</label>
+        <label style="cursor:pointer;"><input type="checkbox" id="rmNotifyOwnerOnShift" /> 员工交接班小单抄送老板微信</label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button class="btn btn-gray" id="btnRuleCancel">取消</button>
@@ -1100,6 +1128,11 @@
             var tLabel = r.DailyPushTime ? ('每日 ' + esc(r.DailyPushTime) + ' ' + (pModeMap[r.DailyPushPeriod || 'auto'] || '智能日期')) : '时间跟随全局';
             pushText += ' ｜ ' + tLabel;
           }
+          var stfTokMask = r.StaffToken ? (esc(String(r.StaffToken).slice(0, 8)) + '****') : '未配置';
+          var stfUrl = location.origin + '/staff?store_id=' + encodeURIComponent(r.TargetStoreId) + (r.StaffToken ? ('&token=' + encodeURIComponent(r.StaffToken)) : '');
+          var stfCnt = Array.isArray(r.StaffMembers) ? r.StaffMembers.length : 0;
+          html += '<b>员工接单密钥：</b><code>' + stfTokMask + '</code> ｜ 已录员工 ' + stfCnt + ' 人 ' +
+            '<button type="button" class="btn btn-gray btn-sm" style="margin-left:6px;" onclick="window.__copyMerchantLink(\'' + escJsAttr(stfUrl) + '\')">复制员工链接</button><br/>';
           html += '<b>每日对账/实时推送：</b><span>' + pushText + '</span>';
           html += '</div></div>';
         }
@@ -1190,6 +1223,13 @@
         document.getElementById('rmDailyPushTime').value = r.DailyPushTime || '';
         document.getElementById('rmDailyPushPeriod').value = r.DailyPushPeriod || 'auto';
         document.getElementById('rmRealtimePushMode').value = r.RealtimePushMode || 'offline';
+        document.getElementById('rmStaffToken').value = r.StaffToken || '';
+        document.getElementById('rmTrackDesktopOnline').value = r.TrackDesktopOnline === true ? 'true' : (r.TrackDesktopOnline === false ? 'false' : 'auto');
+        document.getElementById('rmStaffMembers').value = Array.isArray(r.StaffMembers)
+          ? r.StaffMembers.map(function (m) { return (m.name || '') + (m.wecom_userid ? (',' + m.wecom_userid) : ''); }).join('\n')
+          : '';
+        document.getElementById('rmServerAutoAccept').checked = Boolean(r.ServerAutoAccept);
+        document.getElementById('rmNotifyOwnerOnShift').checked = Boolean(r.NotifyOwnerOnShift);
         syncRuleModalPushUi();
         var dm = String(r.DeliveryMethod || '商户配送').trim();
         if (DELIVERY_PRESETS.indexOf(dm) >= 0) {
@@ -1206,6 +1246,17 @@
 
       document.getElementById('btnClearMerchPushTime').onclick = function () {
         document.getElementById('rmDailyPushTime').value = '';
+      };
+
+      document.getElementById('btnGenStaffToken').onclick = function () {
+        var bytes = new Uint8Array(12);
+        (window.crypto || window.msCrypto).getRandomValues(bytes);
+        var hex = '';
+        for (var i = 0; i < bytes.length; i++) {
+          var h = bytes[i].toString(16);
+          hex += h.length < 2 ? ('0' + h) : h;
+        }
+        document.getElementById('rmStaffToken').value = 'stf_' + hex;
       };
 
       document.getElementById('btnGenMerchToken').onclick = function () {
@@ -1295,6 +1346,27 @@
             return preset || '商户配送';
           })(),
           MerchantToken: document.getElementById('rmMerchantToken').value.trim(),
+          StaffToken: document.getElementById('rmStaffToken').value.trim(),
+          StaffMembers: (function () {
+            var lines = (document.getElementById('rmStaffMembers').value || '').split(/\r?\n/);
+            var out = [];
+            for (var li = 0; li < lines.length; li++) {
+              var raw = lines[li].trim();
+              if (!raw) continue;
+              var segs = raw.split(/[,，\s]+/).filter(Boolean);
+              if (segs.length >= 2) out.push({ name: segs[0], wecom_userid: segs[1] });
+              else out.push({ name: segs[0], wecom_userid: '' });
+            }
+            return out;
+          })(),
+          ServerAutoAccept: document.getElementById('rmServerAutoAccept').checked,
+          NotifyOwnerOnShift: document.getElementById('rmNotifyOwnerOnShift').checked,
+          TrackDesktopOnline: (function () {
+            var v = document.getElementById('rmTrackDesktopOnline').value;
+            if (v === 'true') return true;
+            if (v === 'false') return false;
+            return null;
+          })(),
           DailyPushType: document.getElementById('rmDailyPushType').value || '',
           DailyPushTarget: document.getElementById('rmDailyPushTarget').value.trim(),
           DailyPushTime: document.getElementById('rmDailyPushTime').value.trim(),
@@ -1881,6 +1953,20 @@
       var cbUrlInit = document.getElementById('rpWeComCbUrl');
       if (cbUrlInit) cbUrlInit.textContent = location.origin + '/api/wecom/callback';
       var btnCopyWeComCb = document.getElementById('btnCopyWeComCbUrl');
+      var btnSyncWeComMenu = document.getElementById('btnSyncWeComMenu');
+      if (btnSyncWeComMenu) {
+        btnSyncWeComMenu.onclick = function () {
+          btnSyncWeComMenu.disabled = true;
+          apiFetch('/api/admin/wecom-sync-menu', { method: 'POST' })
+            .then(function () {
+              toast('企微 3 栏二级菜单已同步！（老板查账 / 员工班次 / 快捷操作）');
+            })
+            .catch(function (err) {
+              alert('同步菜单失败：' + err.message);
+            })
+            .finally(function () { btnSyncWeComMenu.disabled = false; });
+        };
+      }
       if (btnCopyWeComCb) {
         btnCopyWeComCb.onclick = function () {
           var u = location.origin + '/api/wecom/callback';
