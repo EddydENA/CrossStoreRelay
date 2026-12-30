@@ -75,16 +75,30 @@ namespace CrossStoreRelay.Client.Core
                 if (isSecure)
                 {
                     SslStream ssl = new SslStream(baseStream, false);
-                    // 优先尝试 TLS 1.3 + TLS 1.2；若老旧 Win7 SP1 不识别 12288 (Tls13) 则自动回退 TLS 1.2
+                    // 优先尝试 TLS 1.3 + TLS 1.2；若老旧 .NET 4.0/Win7 不识别对应枚举值则逐级回退（3072 = Tls12, 12288 = Tls13）
                     try
                     {
-                        ssl.AuthenticateAsClient(uri.Host, null, (SslProtocols)12288 | SslProtocols.Tls12, false);
+                        ssl.AuthenticateAsClient(uri.Host, null, (SslProtocols)12288 | (SslProtocols)3072, false);
                     }
                     catch (Exception tlsEx)
                     {
                         if (tlsEx is ArgumentException || tlsEx is NotSupportedException)
                         {
-                            ssl.AuthenticateAsClient(uri.Host, null, SslProtocols.Tls12, false);
+                            try
+                            {
+                                ssl.AuthenticateAsClient(uri.Host, null, (SslProtocols)3072, false);
+                            }
+                            catch (Exception tlsEx2)
+                            {
+                                if (tlsEx2 is ArgumentException || tlsEx2 is NotSupportedException)
+                                {
+                                    ssl.AuthenticateAsClient(uri.Host, null, SslProtocols.Tls, false);
+                                }
+                                else
+                                {
+                                    throw;
+                                }
+                            }
                         }
                         else
                         {

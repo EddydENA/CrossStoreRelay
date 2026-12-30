@@ -25,7 +25,7 @@ if (-not (Test-Path $csc)) {
 
 $sources = Get-ChildItem -Path $projDir -Recurse -Filter "*.cs" | Sort-Object FullName | Select-Object -ExpandProperty FullName
 Write-Host "使用编译器: $csc" -ForegroundColor Cyan
-Write-Host "目标平台: x86 (.NET Framework 4.7.2)" -ForegroundColor Cyan
+Write-Host "目标平台: x86 (.NET Framework 4.0+)" -ForegroundColor Cyan
 Write-Host "源文件数量: $($sources.Count)" -ForegroundColor Cyan
 
 $refs = @(

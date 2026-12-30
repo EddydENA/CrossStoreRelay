@@ -2179,8 +2179,21 @@
         if (dishToggleIdx < 0 || !rulesState[dishToggleIdx]) { box.innerHTML = ''; return; }
         var r = rulesState[dishToggleIdx];
         var names = [];
+        var priceMap = {};
         var seen = {};
-        (r.MatchKeywords || []).concat(Object.keys(dishToggleSet)).forEach(function (x) {
+        var menuItems = Array.isArray(r.MenuItems) ? r.MenuItems : [];
+        menuItems.forEach(function (m) {
+          var n = String((m && m.name) || '').trim();
+          if (!n) return;
+          var k = n.toLowerCase();
+          if (!seen[k]) {
+            seen[k] = true;
+            names.push(n);
+          }
+          priceMap[k] = Number(m.price_fen || 0);
+        });
+        var baseList = menuItems.length > 0 ? [] : (r.MatchKeywords || []);
+        baseList.concat(Object.keys(dishToggleSet)).forEach(function (x) {
           var s = String(x || '').trim();
           if (!s) return;
           var k = s.toLowerCase();
@@ -2189,13 +2202,17 @@
           names.push(s);
         });
         if (names.length === 0) {
-          box.innerHTML = '<div style="padding:18px;text-align:center;color:#64748b;font-size:13px;">暂无菜品关键词，可在上方输入框手动添加要下架的菜名</div>';
+          box.innerHTML = '<div style="padding:18px;text-align:center;color:#64748b;font-size:13px;">暂无正式菜品，可在商户「标准价格菜单」中录入或在上方手动添加要下架的菜名</div>';
           return;
         }
         box.innerHTML = names.map(function (n, idx) {
           var isDis = Boolean(dishToggleSet[n]);
+          var k = n.toLowerCase();
+          var priceTag = Object.prototype.hasOwnProperty.call(priceMap, k) && priceMap[k] > 0
+            ? ' <span style="color:#64748b;font-size:12px;font-weight:normal;">¥' + (priceMap[k] / 100).toFixed(2).replace(/\.00$/, '') + '</span>'
+            : '';
           return '<div class="dish-toggle-row">' +
-            '<span style="' + (isDis ? 'color:#b91c1c;text-decoration:line-through;font-weight:600;' : 'color:#0f172a;') + '">' + esc(n) + '</span>' +
+            '<span style="' + (isDis ? 'color:#b91c1c;text-decoration:line-through;font-weight:600;' : 'color:#0f172a;') + '">' + esc(n) + priceTag + '</span>' +
             '<button type="button" class="btn btn-sm ' + (isDis ? 'btn-red' : 'btn-green') + '" data-dish-idx="' + idx + '">' +
             (isDis ? '已下架（点此上架）' : '在售（点此下架）') + '</button></div>';
         }).join('');

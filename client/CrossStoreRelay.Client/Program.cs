@@ -18,14 +18,25 @@ namespace CrossStoreRelay.Client
         [STAThread]
         static void Main()
         {
-            // 强制启用 TLS 1.2（Win7 SP1 兼容性核心要求）
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
-
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += OnUiThreadException;
             AppDomain.CurrentDomain.UnhandledException += OnDomainException;
+
+            // 兼容纯 .NET 4.0 与 Win7 SP1：安全尝试启用 TLS 1.2（3072），不支持时自动回退 TLS 1.0
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            }
+            catch (NotSupportedException)
+            {
+                try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls; } catch { }
+            }
+            catch (ArgumentException)
+            {
+                try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls; } catch { }
+            }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string configPath = Path.Combine(baseDir, "config.json");
@@ -43,7 +54,7 @@ namespace CrossStoreRelay.Client
             }
 
             Logger.Info("========== 客户端启动 ==========");
-            Logger.Info("版本: .NET Framework 4.7.2 (x86)  store=" + config.StoreId + " role=" + config.Role);
+            Logger.Info("版本: .NET Framework 4.0+ (x86, CLR " + Environment.Version + ")  store=" + config.StoreId + " role=" + config.Role);
 
             bool isMerchant = string.Equals(config.Role, "merchant", StringComparison.OrdinalIgnoreCase);
 
