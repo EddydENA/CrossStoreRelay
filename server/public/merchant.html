@@ -886,6 +886,7 @@
       document.getElementById('rptMonth').onchange = function () {
         if (this.value) {
           applyRptMonthBounds(this.value);
+          rptOffset = 0;
           loadReport(false);
         }
       };
@@ -900,30 +901,35 @@
         var m = monthStr(0);
         document.getElementById('rptMonth').value = m;
         applyRptMonthBounds(m);
+        rptOffset = 0;
         loadReport(false);
       };
       document.getElementById('btnRangeLastMonth').onclick = function () {
         var m = monthStr(-1);
         document.getElementById('rptMonth').value = m;
         applyRptMonthBounds(m);
+        rptOffset = 0;
         loadReport(false);
       };
       document.getElementById('btnRangeToday').onclick = function () {
         document.getElementById('rptMonth').value = '';
         document.getElementById('rptFrom').value = todayStr(0);
         document.getElementById('rptTo').value = todayStr(0);
+        rptOffset = 0;
         loadReport(false);
       };
       document.getElementById('btnRange7d').onclick = function () {
         document.getElementById('rptMonth').value = '';
         document.getElementById('rptFrom').value = todayStr(-6);
         document.getElementById('rptTo').value = todayStr(0);
+        rptOffset = 0;
         loadReport(false);
       };
       document.getElementById('btnRangeAll').onclick = function () {
         document.getElementById('rptMonth').value = '';
         document.getElementById('rptFrom').value = '';
         document.getElementById('rptTo').value = '';
+        rptOffset = 0;
         loadReport(false);
       };
       document.getElementById('btnQueryReport').onclick = function () { rptOffset = 0; loadReport(false); };

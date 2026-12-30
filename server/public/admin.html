@@ -1426,6 +1426,7 @@
       document.getElementById('fltMonth').onchange = function () {
         if (this.value) {
           applyMonthBounds(this.value);
+          ordOffset = 0;
           loadOrders(false);
         }
       };
@@ -1440,46 +1441,52 @@
         var sid = this.value;
         var matched = rulesState.find(function (r) { return r.TargetStoreId === sid; });
         if (matched) {
-          var cType = matched.CommissionType === 'per_order' ? 'per_order' : 'percent';
+          var cType = (matched.CommissionType === 'per_order' || matched.CommissionType === 'cost_price') ? matched.CommissionType : 'percent';
           document.getElementById('fltCommissionType').value = cType;
           syncFilterCommUi();
           document.getElementById('fltCommissionVal').value = cType === 'per_order'
             ? String(matched.CommissionPerOrderYuan || 0)
-            : String(matched.CommissionRate || 0);
+            : (cType === 'cost_price' ? '' : String(matched.CommissionRate || 0));
         } else {
           document.getElementById('fltCommissionType').value = '';
           syncFilterCommUi();
         }
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnPresetThisMonth').onclick = function () {
         var m = monthStr(0);
         document.getElementById('fltMonth').value = m;
         applyMonthBounds(m);
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnPresetLastMonth').onclick = function () {
         var m = monthStr(-1);
         document.getElementById('fltMonth').value = m;
         applyMonthBounds(m);
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnPresetToday').onclick = function () {
         document.getElementById('fltMonth').value = '';
         document.getElementById('fltFrom').value = todayStr(0);
         document.getElementById('fltTo').value = todayStr(0);
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnPreset7d').onclick = function () {
         document.getElementById('fltMonth').value = '';
         document.getElementById('fltFrom').value = todayStr(-6);
         document.getElementById('fltTo').value = todayStr(0);
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnPresetAll').onclick = function () {
         document.getElementById('fltMonth').value = '';
         document.getElementById('fltFrom').value = '';
         document.getElementById('fltTo').value = '';
+        ordOffset = 0;
         loadOrders(false);
       };
       document.getElementById('btnQueryOrders').onclick = function () { ordOffset = 0; loadOrders(false); };
