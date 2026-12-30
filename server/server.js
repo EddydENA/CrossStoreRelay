@@ -517,6 +517,25 @@ function normalizeDailyPushType(val) {
   return (s === 'wecom' || s === 'pushplus' || s === 'wxpusher' || s === 'webhook') ? s : '';
 }
 
+/** 规范化商户专属推送时间（HH:mm 或留空跟随全局） */
+function normalizeOptionalPushTime(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m) return '';
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${hh < 10 ? '0' + hh : hh}:${mm < 10 ? '0' + mm : mm}`;
+}
+
+/** 规范化商户日报账单统计周期（auto | today | yesterday） */
+function normalizeDailyPushPeriod(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'today' || s === 'yesterday') return s;
+  return 'auto';
+}
+
 /** 规范化商户暂停接单模式（'' | 'timed' | 'manual'） */
 function normalizePauseMode(val) {
   const s = String(val || '').trim().toLowerCase();
@@ -638,6 +657,8 @@ function normalizeRule(r) {
     MerchantToken: String(r.MerchantToken !== undefined ? r.MerchantToken : (r.merchant_token || '')).trim(),
     DailyPushType: normalizeDailyPushType(r.DailyPushType !== undefined ? r.DailyPushType : r.daily_push_type),
     DailyPushTarget: String(r.DailyPushTarget !== undefined ? r.DailyPushTarget : (r.daily_push_target || '')).trim(),
+    DailyPushTime: normalizeOptionalPushTime(r.DailyPushTime !== undefined ? r.DailyPushTime : r.daily_push_time),
+    DailyPushPeriod: normalizeDailyPushPeriod(r.DailyPushPeriod !== undefined ? r.DailyPushPeriod : r.daily_push_period),
     RealtimePushMode: normalizeRealtimePushMode(r.RealtimePushMode !== undefined ? r.RealtimePushMode : r.realtime_push_mode),
     PauseAcceptMode: normalizePauseMode(r.PauseAcceptMode !== undefined ? r.PauseAcceptMode : r.pause_accept_mode),
     PauseAcceptUntil: Math.max(0, parseInt(r.PauseAcceptUntil !== undefined ? r.PauseAcceptUntil : (r.pause_accept_until || 0), 10) || 0),

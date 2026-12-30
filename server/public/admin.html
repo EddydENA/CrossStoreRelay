@@ -478,7 +478,7 @@
         </div>
         <div class="form-grid2">
           <div class="form-row">
-            <label>每日推送时间（北京时间 UTC+8）</label>
+            <label>默认每日推送时间（北京时间 UTC+8，老板汇总及未单独设时间的商户共用）</label>
             <input type="time" id="rpPushTime" value="00:00" />
           </div>
           <div class="form-row">
@@ -693,6 +693,23 @@
         <div class="form-row">
           <label id="rmDailyPushTargetLabel">推送目标（Token / UID / Webhook）</label>
           <input type="text" id="rmDailyPushTarget" placeholder="留空不推送" />
+        </div>
+      </div>
+      <div class="form-grid2">
+        <div class="form-row">
+          <label>专属每日推送时间（留空跟随全局）</label>
+          <div style="display:flex;gap:6px;">
+            <input type="time" id="rmDailyPushTime" style="flex:1;" />
+            <button type="button" class="btn btn-gray btn-sm" id="btnClearMerchPushTime">跟随全局</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>账单统计日期</label>
+          <select id="rmDailyPushPeriod" style="width:100%;">
+            <option value="auto">智能（06:00~23:59推当日，凌晨推昨日）</option>
+            <option value="today">固定推当日账单</option>
+            <option value="yesterday">固定推昨日账单</option>
+          </select>
         </div>
       </div>
       <div class="form-row">
@@ -1078,7 +1095,12 @@
           var pushMap = { wecom: '企业微信(直达微信)', pushplus: '微信直达(PushPlus)', wxpusher: '微信(WxPusher)', webhook: '群 Webhook' };
           var rtMap = { offline: '离线实时推', always: '每单实时推', off: '仅发日报' };
           var pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) + '（' + (rtMap[r.RealtimePushMode || 'offline'] || '离线实时推') + '）' : '未开启';
-          html += '<b>每日对账/实时推送：</b><span>' + esc(pushText) + '</span>';
+          if (r.DailyPushType && r.DailyPushTarget) {
+            var pModeMap = { auto: '智能日期', today: '推当日', yesterday: '推昨日' };
+            var tLabel = r.DailyPushTime ? ('每日 ' + esc(r.DailyPushTime) + ' ' + (pModeMap[r.DailyPushPeriod || 'auto'] || '智能日期')) : '时间跟随全局';
+            pushText += ' ｜ ' + tLabel;
+          }
+          html += '<b>每日对账/实时推送：</b><span>' + pushText + '</span>';
           html += '</div></div>';
         }
         box.innerHTML = html;
@@ -1122,6 +1144,13 @@
         var t = document.getElementById('rmDailyPushType').value;
         var lbl = document.getElementById('rmDailyPushTargetLabel');
         var inp = document.getElementById('rmDailyPushTarget');
+        var tm = document.getElementById('rmDailyPushTime');
+        var pd = document.getElementById('rmDailyPushPeriod');
+        var clr = document.getElementById('btnClearMerchPushTime');
+        var enabled = Boolean(t);
+        if (tm) tm.disabled = !enabled;
+        if (pd) pd.disabled = !enabled;
+        if (clr) clr.disabled = !enabled;
         if (t === 'wecom') { lbl.textContent = '企微 UserID（多人用 | 隔开）'; inp.disabled = false; inp.placeholder = '例如：merchant_01 或 boss1|boss2'; }
         else if (t === 'pushplus') { lbl.textContent = 'PushPlus Token'; inp.disabled = false; inp.placeholder = '输入商户 PushPlus Token'; }
         else if (t === 'wxpusher') { lbl.textContent = 'WxPusher UID'; inp.disabled = false; inp.placeholder = 'UID_...'; }
@@ -1158,6 +1187,8 @@
         document.getElementById('rmMerchantToken').value = r.MerchantToken || '';
         document.getElementById('rmDailyPushType').value = r.DailyPushType || '';
         document.getElementById('rmDailyPushTarget').value = r.DailyPushTarget || '';
+        document.getElementById('rmDailyPushTime').value = r.DailyPushTime || '';
+        document.getElementById('rmDailyPushPeriod').value = r.DailyPushPeriod || 'auto';
         document.getElementById('rmRealtimePushMode').value = r.RealtimePushMode || 'offline';
         syncRuleModalPushUi();
         var dm = String(r.DeliveryMethod || '商户配送').trim();
@@ -1172,6 +1203,10 @@
         syncRuleModalCommLabel();
         document.getElementById('ruleModal').className = 'overlay show';
       }
+
+      document.getElementById('btnClearMerchPushTime').onclick = function () {
+        document.getElementById('rmDailyPushTime').value = '';
+      };
 
       document.getElementById('btnGenMerchToken').onclick = function () {
         var bytes = new Uint8Array(12);
@@ -1262,6 +1297,8 @@
           MerchantToken: document.getElementById('rmMerchantToken').value.trim(),
           DailyPushType: document.getElementById('rmDailyPushType').value || '',
           DailyPushTarget: document.getElementById('rmDailyPushTarget').value.trim(),
+          DailyPushTime: document.getElementById('rmDailyPushTime').value.trim(),
+          DailyPushPeriod: document.getElementById('rmDailyPushPeriod').value || 'auto',
           RealtimePushMode: document.getElementById('rmRealtimePushMode').value || 'offline'
         };
         if (editingIndex >= 0) rulesState[editingIndex] = rule;

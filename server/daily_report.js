@@ -79,6 +79,35 @@ function normalizePushTime(val) {
   return `${pad2(hh)}:${pad2(mm)}`;
 }
 
+/** 规范化商户可选专属推送时间（留空返回空串表示跟随全局） */
+function normalizeOptionalPushTime(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m) return '';
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${pad2(hh)}:${pad2(mm)}`;
+}
+
+/** 规范化账单统计日期模式（auto | today | yesterday） */
+function normalizeDailyPushPeriod(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'today' || s === 'yesterday') return s;
+  return 'auto';
+}
+
+/** 根据推送时间和统计周期模式解析实际应统计的账单日期（YYYY-MM-DD） */
+function resolveReportDateStr(bj, pushTime, periodMode) {
+  const mode = normalizeDailyPushPeriod(periodMode);
+  if (mode === 'today') return bj.dateStr;
+  if (mode === 'yesterday') return bj.prevDateStr;
+  const t = normalizePushTime(pushTime);
+  const hh = parseInt(t.slice(0, 2), 10);
+  return (Number.isFinite(hh) && hh >= 6) ? bj.dateStr : bj.prevDateStr;
+}
+
 /** 规范化外部访问基地址（去除末尾斜杠） */
 function normalizeBaseUrl(val) {
   const s = String(val || '').trim().replace(/\/+$/, '');
@@ -342,10 +371,10 @@ function buildMerchantReportText(opts) {
   const lines = [
     `【${brand} · ${merchantName} 每日对账单】`,
     `账单日期：${dateLabel}`,
-    `昨日订单：已接 ${summary.accepted_count || 0} 笔 / 拒单 ${summary.rejected_count || 0} 笔 / 取消 ${summary.cancelled_count || 0} 笔`,
-    `昨日成交额：¥${fenToYuan(dayStl.gross_amount_fen !== undefined ? dayStl.gross_amount_fen : summary.accepted_amount_fen)}`,
-    `昨日抽成扣除：-¥${fenToYuan(dayStl.commission_amount_fen || 0)}${dayStl.commission_label ? '（' + dayStl.commission_label + '）' : ''}`,
-    `昨日实结金额：¥${fenToYuan(dayStl.net_settlement_fen || 0)}`,
+    `当日订单：已接 ${summary.accepted_count || 0} 笔 / 拒单 ${summary.rejected_count || 0} 笔 / 取消 ${summary.cancelled_count || 0} 笔`,
+    `当日成交额：¥${fenToYuan(dayStl.gross_amount_fen !== undefined ? dayStl.gross_amount_fen : summary.accepted_amount_fen)}`,
+    `当日抽成扣除：-¥${fenToYuan(dayStl.commission_amount_fen || 0)}${dayStl.commission_label ? '（' + dayStl.commission_label + '）' : ''}`,
+    `当日实结金额：¥${fenToYuan(dayStl.net_settlement_fen || 0)}`,
     '--- 本月累计 ---',
     `本月已接单：${monthStl.accepted_count || 0} 笔 | 成交 ¥${fenToYuan(monthStl.gross_amount_fen || 0)} | 累计实结 ¥${fenToYuan(monthStl.net_settlement_fen || 0)}`
   ];
@@ -460,23 +489,35 @@ function createDailyReportManager(deps) {
 
   function loadState() {
     ensureDataDir();
-    if (!fs.existsSync(statePath)) return { last_auto_date: '', logs: [] };
+    if (!fs.existsSync(statePath)) return { last_auto_date: '', merchant_last_auto_dates: {}, logs: [] };
     try {
       const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      const mDates = (raw && raw.merchant_last_auto_dates && typeof raw.merchant_last_auto_dates === 'object' && !Array.isArray(raw.merchant_last_auto_dates))
+        ? Object.assign({}, raw.merchant_last_auto_dates)
+        : {};
       return {
         last_auto_date: raw && raw.last_auto_date ? String(raw.last_auto_date) : '',
+        merchant_last_auto_dates: mDates,
         logs: raw && Array.isArray(raw.logs) ? raw.logs.slice(0, MAX_PUSH_LOGS) : []
       };
     } catch (err) {
       log('WARN', `读取 daily_report_state.json 失败，已重置状态: ${err.message}`);
-      return { last_auto_date: '', logs: [] };
+      return { last_auto_date: '', merchant_last_auto_dates: {}, logs: [] };
     }
   }
 
   function saveState(st) {
     ensureDataDir();
+    const rawMap = (st.merchant_last_auto_dates && typeof st.merchant_last_auto_dates === 'object') ? st.merchant_last_auto_dates : {};
+    const keys = Object.keys(rawMap);
+    const trimmedMap = {};
+    const keepKeys = keys.length > 200 ? keys.slice(keys.length - 200) : keys;
+    for (const k of keepKeys) {
+      if (rawMap[k]) trimmedMap[k] = String(rawMap[k]);
+    }
     const clean = {
       last_auto_date: st.last_auto_date || '',
+      merchant_last_auto_dates: trimmedMap,
       logs: Array.isArray(st.logs) ? st.logs.slice(0, MAX_PUSH_LOGS) : []
     };
     writeAtomicFsync(statePath, JSON.stringify(clean, null, 2));
@@ -504,6 +545,7 @@ function createDailyReportManager(deps) {
       wecom_cb_token: reportConfig.wecom_cb_token || '',
       has_wecom_cb_aes_key: Boolean(reportConfig.wecom_cb_aes_key),
       last_auto_date: state.last_auto_date || '',
+      merchant_last_auto_dates: state.merchant_last_auto_dates || {},
       logs: state.logs.slice(0, MAX_PUSH_LOGS)
     };
   }
@@ -1068,9 +1110,11 @@ function createDailyReportManager(deps) {
     if (options.onlyStoreId) {
       const rule = getRules().find((r) => r.TargetStoreId === options.onlyStoreId);
       if (!rule) return { ok: false, error: '未找到指定合作商户', results: [] };
-      const res = await sendMerchantDailyReport(rule, dateStr, isTest);
+      const effTime = normalizeOptionalPushTime(rule.DailyPushTime) || reportConfig.push_time;
+      const mDateStr = options.dateStr || resolveReportDateStr(bj, effTime, rule.DailyPushPeriod);
+      const res = await sendMerchantDailyReport(rule, mDateStr, isTest);
       results.push(Object.assign({ target: rule.MerchantName, type: 'merchant' }, res));
-      return { ok: res.ok, date: dateStr, results };
+      return { ok: res.ok, date: mDateStr, results };
     }
 
     // 2. 老板全店报告
@@ -1203,21 +1247,51 @@ function createDailyReportManager(deps) {
     return { ok: !anyFailed, date: dateStr, results };
   }
 
-  /** 定时调度检查（建议每 20 秒调用一次） */
+  /** 定时调度检查（老板汇总与各合作商户按各自推送时间独立调度，建议每 20 秒调用一次） */
   async function checkSchedule(nowMs) {
     if (tickRunning || !reportConfig.enabled) return false;
     const bj = getBeijingNowParts(nowMs);
-    if (bj.hhmm < reportConfig.push_time) return false;
-    if (state.last_auto_date === bj.dateStr) return false;
+    if (!state.merchant_last_auto_dates || typeof state.merchant_last_auto_dates !== 'object') {
+      state.merchant_last_auto_dates = {};
+    }
+
+    const needBoss = bj.hhmm >= reportConfig.push_time && state.last_auto_date !== bj.dateStr;
+    const dueMerchants = [];
+    for (const rule of (getRules() || [])) {
+      if (!rule || !rule.TargetStoreId || !rule.DailyPushType || !rule.DailyPushTarget) continue;
+      const effTime = normalizeOptionalPushTime(rule.DailyPushTime) || reportConfig.push_time;
+      if (bj.hhmm >= effTime && state.merchant_last_auto_dates[rule.TargetStoreId] !== bj.dateStr) {
+        dueMerchants.push({ rule, effTime });
+      }
+    }
+    if (!needBoss && dueMerchants.length === 0) return false;
 
     tickRunning = true;
     try {
-      // 先原子落盘标记今日已触发，防止服务重启或并发导致重复推送
-      state.last_auto_date = bj.dateStr;
-      saveState(state);
-      log('INFO', `触发每日自动对账推送: 统计日期=${bj.prevDateStr} 当前北京时间=${bj.dateTimeStr}`);
-      await triggerDailyReport({ dateStr: bj.prevDateStr, isTest: false });
-      return true;
+      let triggeredAny = false;
+      if (needBoss) {
+        // 先原子落盘标记今日已触发，防止服务重启或并发导致重复推送
+        state.last_auto_date = bj.dateStr;
+        saveState(state);
+        const bossDateStr = resolveReportDateStr(bj, reportConfig.push_time, 'auto');
+        log('INFO', `触发老板每日自动对账推送: 统计日期=${bossDateStr} 设定时间=${reportConfig.push_time} 当前北京时间=${bj.dateTimeStr}`);
+        await triggerDailyReport({ dateStr: bossDateStr, isTest: false, onlyBoss: true });
+        triggeredAny = true;
+      }
+      for (const item of dueMerchants) {
+        const { rule, effTime } = item;
+        state.merchant_last_auto_dates[rule.TargetStoreId] = bj.dateStr;
+        saveState(state);
+        const mDateStr = resolveReportDateStr(bj, effTime, rule.DailyPushPeriod);
+        log('INFO', `触发商户每日自动对账推送: store=${rule.TargetStoreId} 统计日期=${mDateStr} 设定时间=${effTime} 周期=${normalizeDailyPushPeriod(rule.DailyPushPeriod)}`);
+        try {
+          await sendMerchantDailyReport(rule, mDateStr, false);
+        } catch (err) {
+          log('ERROR', `商户自动对账推送异常 (${rule.TargetStoreId}): ${err.message}`);
+        }
+        triggeredAny = true;
+      }
+      return triggeredAny;
     } catch (err) {
       log('ERROR', `每日自动对账推送异常: ${err.message}`);
       return false;
@@ -1333,6 +1407,9 @@ module.exports = {
   createDailyReportManager,
   getBeijingNowParts,
   normalizePushTime,
+  normalizeOptionalPushTime,
+  normalizeDailyPushPeriod,
+  resolveReportDateStr,
   buildBossReportText,
   buildMerchantReportText
 };
