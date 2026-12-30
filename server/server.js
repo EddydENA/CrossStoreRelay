@@ -514,7 +514,7 @@ function parseOverrideCommissionSpec(searchParams) {
 /** 规范化商户每日对账推送通道 */
 function normalizeDailyPushType(val) {
   const s = String(val || '').trim().toLowerCase();
-  return (s === 'pushplus' || s === 'wxpusher' || s === 'webhook') ? s : '';
+  return (s === 'wecom' || s === 'pushplus' || s === 'wxpusher' || s === 'webhook') ? s : '';
 }
 
 /** 规范化商户暂停接单模式（'' | 'timed' | 'manual'） */
@@ -4374,6 +4374,51 @@ function handleHttpRequest(req, res) {
       stores: storeStats,
       timestamp: unixNow()
     });
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/wecom/callback') {
+    if (req.method === 'GET') {
+      const v = dailyReport.verifyWeComCallback(reqUrl.searchParams);
+      if (v.ok) {
+        log('INFO', '企业微信回调 URL 校验通过');
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(v.echostr);
+      } else {
+        log('WARN', `企业微信回调 URL 校验失败: ${v.error}`);
+        res.writeHead(v.status || 400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(v.error || 'verify failed');
+      }
+      return;
+    }
+    if (req.method === 'POST') {
+      let bytes = 0;
+      let aborted = false;
+      req.on('data', (c) => {
+        bytes += c.length;
+        if (bytes > 1024 * 1024 && !aborted) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Payload too large');
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        if (!aborted && !res.headersSent) {
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('success');
+        }
+      });
+      req.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('success');
+        }
+      });
+      return;
+    }
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
     return;
   }
 

@@ -506,6 +506,45 @@
             <input type="text" id="rpBossWebhook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
           </div>
         </div>
+        <div style="border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;padding:12px 14px;margin:10px 0 12px 0;">
+          <div style="font-weight:700;color:#1e40af;margin-bottom:8px;font-size:13px;">
+            企业微信自建应用（直达个人微信 · 推荐，多商户隔离共用、商户免装 App）
+          </div>
+          <div class="form-grid2">
+            <div class="form-row">
+              <label>企业 ID（CorpID）</label>
+              <input type="text" id="rpWeComCorpId" placeholder="ww..." />
+            </div>
+            <div class="form-row">
+              <label>自建应用 AgentId（纯数字）</label>
+              <input type="text" id="rpWeComAgentId" placeholder="例如：1000002" />
+            </div>
+          </div>
+          <div class="form-grid2">
+            <div class="form-row">
+              <label>应用 Secret（<span id="rpWeComSecretState">未配置</span>，留空保持原值）</label>
+              <input type="password" id="rpWeComSecret" placeholder="留空不修改已有 Secret" />
+            </div>
+            <div class="form-row">
+              <label>可选：老板企微 UserID（多人用 | 隔开）</label>
+              <input type="text" id="rpWeComBossUserId" placeholder="例如：ZhangSan 或 boss1|boss2" />
+            </div>
+          </div>
+          <div class="form-grid2">
+            <div class="form-row">
+              <label>可选：回调验证 Token（解锁可信 IP 用）</label>
+              <input type="text" id="rpWeComCbToken" placeholder="与企微后台「接收消息服务器 URL」一致" />
+            </div>
+            <div class="form-row">
+              <label>可选：EncodingAESKey（43 位，<span id="rpWeComCbAesState">未配置</span>，留空保持原值）</label>
+              <input type="password" id="rpWeComCbAesKey" placeholder="留空不修改已有 EncodingAESKey" />
+            </div>
+          </div>
+          <div style="font-size:12px;color:#1e3a8a;background:#dbeafe;border-radius:6px;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>回调验证 URL：<code id="rpWeComCbUrl" style="background:#fff;padding:1px 6px;border-radius:4px;"></code> ｜ 配置好「企业可信 IP」后，各合作商户微信扫码关注「微信插件」并在商户规则填入各自 UserID 即可免装 App 收单。</span>
+            <button type="button" class="btn btn-sm" id="btnCopyWeComCbUrl">复制 URL</button>
+          </div>
+        </div>
         <div class="form-row">
           <label>可选：全局 WxPusher AppToken（仅商户选用 WxPusher 通道时需要，<span id="rpWxState">未配置</span>）</label>
           <input type="password" id="rpWxAppToken" placeholder="AT_...（留空保持原值）" />
@@ -645,6 +684,7 @@
           <label>每日对账推送方式（可选）</label>
           <select id="rmDailyPushType" style="width:100%;">
             <option value="">不自动推送</option>
+            <option value="wecom">企业微信（直达微信 · 推荐，免装App）</option>
             <option value="pushplus">微信直达（PushPlus Token）</option>
             <option value="wxpusher">微信推送（WxPusher UID）</option>
             <option value="webhook">群机器人 Webhook（飞书/企微/钉钉）</option>
@@ -1035,7 +1075,7 @@
           html += '<b>约定配送方式：</b><span>' + esc(r.DeliveryMethod || '商户配送') + '</span><br/>';
           var tokMask = r.MerchantToken ? (esc(String(r.MerchantToken).slice(0, 8)) + '****') : '未单独配置';
           html += '<b>专属接入密钥：</b><code>' + tokMask + '</code><br/>';
-          var pushMap = { pushplus: '微信直达(PushPlus)', wxpusher: '微信(WxPusher)', webhook: '群 Webhook' };
+          var pushMap = { wecom: '企业微信(直达微信)', pushplus: '微信直达(PushPlus)', wxpusher: '微信(WxPusher)', webhook: '群 Webhook' };
           var rtMap = { offline: '离线实时推', always: '每单实时推', off: '仅发日报' };
           var pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) + '（' + (rtMap[r.RealtimePushMode || 'offline'] || '离线实时推') + '）' : '未开启';
           html += '<b>每日对账/实时推送：</b><span>' + esc(pushText) + '</span>';
@@ -1082,7 +1122,8 @@
         var t = document.getElementById('rmDailyPushType').value;
         var lbl = document.getElementById('rmDailyPushTargetLabel');
         var inp = document.getElementById('rmDailyPushTarget');
-        if (t === 'pushplus') { lbl.textContent = 'PushPlus Token'; inp.disabled = false; inp.placeholder = '输入商户 PushPlus Token'; }
+        if (t === 'wecom') { lbl.textContent = '企微 UserID（多人用 | 隔开）'; inp.disabled = false; inp.placeholder = '例如：huangjihuang 或 boss1|boss2'; }
+        else if (t === 'pushplus') { lbl.textContent = 'PushPlus Token'; inp.disabled = false; inp.placeholder = '输入商户 PushPlus Token'; }
         else if (t === 'wxpusher') { lbl.textContent = 'WxPusher UID'; inp.disabled = false; inp.placeholder = 'UID_...'; }
         else if (t === 'webhook') { lbl.textContent = '群机器人 Webhook 地址'; inp.disabled = false; inp.placeholder = 'https://...'; }
         else { lbl.textContent = '推送目标（未开启）'; inp.disabled = true; inp.placeholder = '请先选择推送方式'; }
@@ -1722,7 +1763,7 @@
           tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无推送记录</td></tr>';
           return;
         }
-        var chMap = { feishu_app: '飞书私聊', webhook: '群 Webhook', pushplus: 'PushPlus', wxpusher: 'WxPusher', all: '全通道' };
+        var chMap = { wecom: '企业微信', feishu_app: '飞书私聊', webhook: '群 Webhook', pushplus: 'PushPlus', wxpusher: 'WxPusher', all: '全通道' };
         tb.innerHTML = list.map(function (r) {
           var badge = r.ok ? '<span class="badge badge-online">成功</span>' : '<span class="badge badge-offline">失败</span>';
           return '<tr>' +
@@ -1748,6 +1789,16 @@
         document.getElementById('rpBossWebhook').value = data.feishu_boss_webhook || '';
         document.getElementById('rpWxAppToken').value = '';
         document.getElementById('rpWxState').textContent = data.has_wxpusher_token ? '已配置' : '未配置';
+        document.getElementById('rpWeComCorpId').value = data.wecom_corp_id || '';
+        document.getElementById('rpWeComAgentId').value = data.wecom_agent_id || '';
+        document.getElementById('rpWeComSecret').value = '';
+        document.getElementById('rpWeComSecretState').textContent = data.has_wecom_secret ? '已配置' : '未配置';
+        document.getElementById('rpWeComBossUserId').value = data.wecom_boss_userid || '';
+        document.getElementById('rpWeComCbToken').value = data.wecom_cb_token || '';
+        document.getElementById('rpWeComCbAesKey').value = '';
+        document.getElementById('rpWeComCbAesState').textContent = data.has_wecom_cb_aes_key ? '已配置' : '未配置';
+        var cbUrlEl = document.getElementById('rpWeComCbUrl');
+        if (cbUrlEl) cbUrlEl.textContent = location.origin + '/api/wecom/callback';
         document.getElementById('rpLastAutoDate').textContent = data.last_auto_date || '暂无';
         renderReportLogs(data.logs || []);
       }
@@ -1764,12 +1815,20 @@
           public_base_url: document.getElementById('rpBaseUrl').value.trim(),
           feishu_app_id: document.getElementById('rpFeishuAppId').value.trim(),
           feishu_boss_open_id: document.getElementById('rpBossOpenId').value.trim(),
-          feishu_boss_webhook: document.getElementById('rpBossWebhook').value.trim()
+          feishu_boss_webhook: document.getElementById('rpBossWebhook').value.trim(),
+          wecom_corp_id: document.getElementById('rpWeComCorpId').value.trim(),
+          wecom_agent_id: document.getElementById('rpWeComAgentId').value.trim(),
+          wecom_boss_userid: document.getElementById('rpWeComBossUserId').value.trim(),
+          wecom_cb_token: document.getElementById('rpWeComCbToken').value.trim()
         };
         var sec = document.getElementById('rpFeishuAppSecret').value.trim();
         if (sec) payload.feishu_app_secret = sec;
         var wx = document.getElementById('rpWxAppToken').value.trim();
         if (wx) payload.wxpusher_app_token = wx;
+        var wcSec = document.getElementById('rpWeComSecret').value.trim();
+        if (wcSec) payload.wecom_corp_secret = wcSec;
+        var wcAes = document.getElementById('rpWeComCbAesKey').value.trim();
+        if (wcAes) payload.wecom_cb_aes_key = wcAes;
         apiFetch('/api/admin/daily-report/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1781,6 +1840,20 @@
           alert('保存失败：' + err.message);
         });
       };
+
+      var cbUrlInit = document.getElementById('rpWeComCbUrl');
+      if (cbUrlInit) cbUrlInit.textContent = location.origin + '/api/wecom/callback';
+      var btnCopyWeComCb = document.getElementById('btnCopyWeComCbUrl');
+      if (btnCopyWeComCb) {
+        btnCopyWeComCb.onclick = function () {
+          var u = location.origin + '/api/wecom/callback';
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(u).then(function () { toast('已复制回调 URL'); }).catch(function () { prompt('请复制回调 URL：', u); });
+          } else {
+            prompt('请复制回调 URL：', u);
+          }
+        };
+      }
 
       document.getElementById('btnTestBossReport').onclick = function () {
         apiFetch('/api/admin/daily-report/test', {

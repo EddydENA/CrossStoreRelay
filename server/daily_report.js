@@ -15,6 +15,7 @@
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const { URL } = require('url');
 
 const BJ_OFFSET_MS = 8 * 3600 * 1000;
@@ -150,6 +151,78 @@ function postJson(rawUrl, bodyObj, headers, timeoutMs) {
     req.write(payload);
     req.end();
   });
+}
+
+/** 发起 HTTP/HTTPS GET JSON 请求 */
+function getJson(rawUrl, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch (err) {
+      reject(new Error('目标 URL 无效'));
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      reject(new Error('仅支持 http/https 协议'));
+      return;
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.request({
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: 'GET'
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try {
+          json = text ? JSON.parse(text) : {};
+        } catch (e) {
+          json = null;
+        }
+        resolve({ status: res.statusCode || 0, text, json });
+      });
+    });
+    req.setTimeout(timeoutMs || DEFAULT_TIMEOUT_MS, () => {
+      req.destroy(new Error('请求超时'));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** 安全按 UTF-8 字节长度截断文本，避免切断中文多字节字符 */
+function truncateUtf8Bytes(text, maxBytes) {
+  const buf = Buffer.from(String(text || ''), 'utf8');
+  if (buf.length <= maxBytes) return buf.toString('utf8');
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xC0) === 0x80) {
+    end--;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+/** 将企业微信接口错误码翻译为清晰中文提示 */
+function formatWeComError(errcode, errmsg) {
+  const code = Number(errcode);
+  if (code === 60020) {
+    return '服务器出口 IP 未加入企业微信应用「企业可信 IP」白名单（errcode=60020），请先在企微应用后台添加服务器公网 IP';
+  }
+  if (code === 81013 || code === 60111) {
+    return `找不到接收人 UserID 或其不在该应用可见范围内（errcode=${code}），请核对企微通讯录账号及应用可见范围`;
+  }
+  if (code === 40013 || code === 40001) {
+    return `企业微信 CorpID 或 Secret 无效（errcode=${code}），请核对配置`;
+  }
+  if (code === 301002 || code === 40056) {
+    return `应用 AgentId 无效或无权操作（errcode=${code}）`;
+  }
+  return `企业微信接口错误（errcode=${errcode}）: ${errmsg || '未知错误'}`;
 }
 
 /** 构造商户端无密钥只读查看链接 */
@@ -312,11 +385,15 @@ function createDailyReportManager(deps) {
     feishuTokenUrl: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
     feishuSendMsgUrl: 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id',
     pushplusUrl: 'https://www.pushplus.plus/send',
-    wxpusherUrl: 'https://wxpusher.zjiecode.com/api/send/message'
+    wxpusherUrl: 'https://wxpusher.zjiecode.com/api/send/message',
+    wecomTokenUrl: 'https://qyapi.weixin.qq.com/cgi-bin/gettoken',
+    wecomSendMsgUrl: 'https://qyapi.weixin.qq.com/cgi-bin/message/send'
   }, deps.endpoints || {});
 
   // tenant_access_token 内存缓存
   const tokenCache = { appId: '', token: '', expireAtMs: 0 };
+  // 企业微信 access_token 内存缓存
+  const wecomTokenCache = { cacheKey: '', token: '', expireAtMs: 0 };
 
   function defaultConfig() {
     return {
@@ -328,7 +405,13 @@ function createDailyReportManager(deps) {
       feishu_app_secret: '',
       feishu_boss_open_id: '',
       feishu_boss_webhook: '',
-      wxpusher_app_token: ''
+      wxpusher_app_token: '',
+      wecom_corp_id: '',
+      wecom_agent_id: '',
+      wecom_corp_secret: '',
+      wecom_boss_userid: '',
+      wecom_cb_token: '',
+      wecom_cb_aes_key: ''
     };
   }
 
@@ -348,7 +431,13 @@ function createDailyReportManager(deps) {
           feishu_app_secret: String(raw.feishu_app_secret || '').trim(),
           feishu_boss_open_id: String(raw.feishu_boss_open_id || '').trim(),
           feishu_boss_webhook: String(raw.feishu_boss_webhook || '').trim(),
-          wxpusher_app_token: String(raw.wxpusher_app_token || '').trim()
+          wxpusher_app_token: String(raw.wxpusher_app_token || '').trim(),
+          wecom_corp_id: String(raw.wecom_corp_id || '').trim(),
+          wecom_agent_id: String(raw.wecom_agent_id || '').trim(),
+          wecom_corp_secret: String(raw.wecom_corp_secret || '').trim(),
+          wecom_boss_userid: String(raw.wecom_boss_userid || '').trim(),
+          wecom_cb_token: String(raw.wecom_cb_token || '').trim(),
+          wecom_cb_aes_key: String(raw.wecom_cb_aes_key || '').trim()
         };
       }
     } catch (err) {
@@ -364,6 +453,9 @@ function createDailyReportManager(deps) {
     tokenCache.appId = '';
     tokenCache.token = '';
     tokenCache.expireAtMs = 0;
+    wecomTokenCache.cacheKey = '';
+    wecomTokenCache.token = '';
+    wecomTokenCache.expireAtMs = 0;
   }
 
   function loadState() {
@@ -405,6 +497,12 @@ function createDailyReportManager(deps) {
       feishu_boss_open_id: reportConfig.feishu_boss_open_id || '',
       feishu_boss_webhook: reportConfig.feishu_boss_webhook || '',
       has_wxpusher_token: Boolean(reportConfig.wxpusher_app_token),
+      wecom_corp_id: reportConfig.wecom_corp_id || '',
+      wecom_agent_id: reportConfig.wecom_agent_id || '',
+      has_wecom_secret: Boolean(reportConfig.wecom_corp_secret),
+      wecom_boss_userid: reportConfig.wecom_boss_userid || '',
+      wecom_cb_token: reportConfig.wecom_cb_token || '',
+      has_wecom_cb_aes_key: Boolean(reportConfig.wecom_cb_aes_key),
       last_auto_date: state.last_auto_date || '',
       logs: state.logs.slice(0, MAX_PUSH_LOGS)
     };
@@ -440,6 +538,26 @@ function createDailyReportManager(deps) {
       next.wxpusher_app_token = '';
     } else if (typeof patch.wxpusher_app_token === 'string' && patch.wxpusher_app_token.trim()) {
       next.wxpusher_app_token = patch.wxpusher_app_token.trim();
+    }
+    if (patch.wecom_corp_id !== undefined) next.wecom_corp_id = String(patch.wecom_corp_id || '').trim();
+    if (patch.wecom_agent_id !== undefined) {
+      const ag = String(patch.wecom_agent_id || '').trim();
+      if (ag && !/^\d+$/.test(ag)) throw new Error('企业微信 AgentId 必须为纯数字');
+      next.wecom_agent_id = ag;
+    }
+    if (patch.clear_wecom_secret) {
+      next.wecom_corp_secret = '';
+    } else if (typeof patch.wecom_corp_secret === 'string' && patch.wecom_corp_secret.trim()) {
+      next.wecom_corp_secret = patch.wecom_corp_secret.trim();
+    }
+    if (patch.wecom_boss_userid !== undefined) next.wecom_boss_userid = String(patch.wecom_boss_userid || '').trim();
+    if (patch.wecom_cb_token !== undefined) next.wecom_cb_token = String(patch.wecom_cb_token || '').trim();
+    if (patch.clear_wecom_cb_aes_key) {
+      next.wecom_cb_aes_key = '';
+    } else if (typeof patch.wecom_cb_aes_key === 'string' && patch.wecom_cb_aes_key.trim()) {
+      const aes = patch.wecom_cb_aes_key.trim();
+      if (aes.length !== 43) throw new Error('企业微信 EncodingAESKey 长度必须为 43 位字符');
+      next.wecom_cb_aes_key = aes;
     }
 
     reportConfig = next;
@@ -573,6 +691,153 @@ function createDailyReportManager(deps) {
     return { code: j.code || 1000 };
   }
 
+  /** 获取并缓存企业微信自建应用 access_token */
+  async function getWeComAccessToken(corpId, corpSecret, forceRefresh, timeoutMs) {
+    const cid = String(corpId || '').trim();
+    const sec = String(corpSecret || '').trim();
+    if (!cid || !sec) throw new Error('未在后台配置企业微信 CorpID 或应用 Secret');
+    const cacheKey = `${cid}:${crypto.createHash('sha256').update(sec).digest('hex').slice(0, 16)}`;
+    const now = Date.now();
+    if (!forceRefresh && wecomTokenCache.cacheKey === cacheKey && wecomTokenCache.token && now < wecomTokenCache.expireAtMs - 5 * 60 * 1000) {
+      return wecomTokenCache.token;
+    }
+    const url = `${endpoints.wecomTokenUrl}?corpid=${encodeURIComponent(cid)}&corpsecret=${encodeURIComponent(sec)}`;
+    const resp = await getJson(url, timeoutMs);
+    const j = resp.json || {};
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`获取企业微信 access_token 失败: HTTP ${resp.status}`);
+    }
+    if (Number(j.errcode) !== 0 || !j.access_token) {
+      throw new Error(formatWeComError(j.errcode !== undefined ? j.errcode : -1, j.errmsg));
+    }
+    const expireSec = Math.max(60, Number(j.expires_in || 7200));
+    wecomTokenCache.cacheKey = cacheKey;
+    wecomTokenCache.token = String(j.access_token);
+    wecomTokenCache.expireAtMs = now + expireSec * 1000;
+    return wecomTokenCache.token;
+  }
+
+  /** 企业微信自建应用发送纯文本消息（个人微信插件 100% 原生兼容，自动识别链接） */
+  async function sendWeComMessage(corpId, agentId, corpSecret, toUser, title, text, timeoutMs) {
+    const cid = String(corpId || '').trim();
+    const aid = parseInt(String(agentId || '').trim(), 10);
+    const sec = String(corpSecret || '').trim();
+    const user = String(toUser || '').trim();
+    if (!cid || !sec) throw new Error('未在后台配置企业微信 CorpID 或应用 Secret');
+    if (!Number.isFinite(aid) || aid <= 0) throw new Error('未在后台配置有效的企业微信应用 AgentId');
+    if (!user) throw new Error('未填写接收人企业微信 UserID');
+
+    const content = truncateUtf8Bytes(title ? `${title}\n${text}` : String(text || ''), 2000);
+    const payload = {
+      touser: user,
+      msgtype: 'text',
+      agentid: aid,
+      text: { content },
+      safe: 0
+    };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getWeComAccessToken(cid, sec, attempt > 0, timeoutMs);
+      const sendUrl = `${endpoints.wecomSendMsgUrl}?access_token=${encodeURIComponent(token)}`;
+      const resp = await postJson(sendUrl, payload, null, timeoutMs);
+      const j = resp.json || {};
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(`企业微信发送失败: HTTP ${resp.status}`);
+      }
+      const ec = Number(j.errcode);
+      if (ec === 0) {
+        return { msgid: j.msgid || '', invaliduser: j.invaliduser || '' };
+      }
+      if ((ec === 42001 || ec === 40014) && attempt === 0) {
+        wecomTokenCache.token = '';
+        wecomTokenCache.expireAtMs = 0;
+        continue;
+      }
+      throw new Error(formatWeComError(ec, j.errmsg));
+    }
+    throw new Error('企业微信发送失败：重试后仍未成功');
+  }
+
+  /**
+   * 校验企业微信「接收消息服务器 URL」GET 握手请求（SHA1 定长签名比对 + AES-256-CBC 解密 echostr）
+   * @param {URLSearchParams|object} query
+   */
+  function verifyWeComCallback(query) {
+    const readParam = (k) => {
+      if (!query) return '';
+      if (typeof query.get === 'function') return String(query.get(k) || '');
+      return String(query[k] || '');
+    };
+    const msgSignature = readParam('msg_signature').trim();
+    const timestamp = readParam('timestamp').trim();
+    const nonce = readParam('nonce').trim();
+    const echostr = readParam('echostr').trim();
+
+    const cbToken = String(reportConfig.wecom_cb_token || '').trim();
+    const aesKeyStr = String(reportConfig.wecom_cb_aes_key || '').trim();
+    const expectedCorpId = String(reportConfig.wecom_corp_id || '').trim();
+
+    if (!cbToken || aesKeyStr.length !== 43) {
+      return { ok: false, status: 400, error: '未配置企业微信回调 Token 或 EncodingAESKey' };
+    }
+    if (!msgSignature || !timestamp || !nonce || !echostr) {
+      return { ok: false, status: 400, error: '缺少企业微信回调校验参数' };
+    }
+
+    const expectedSig = crypto
+      .createHash('sha1')
+      .update([cbToken, timestamp, nonce, echostr].sort().join(''), 'utf8')
+      .digest('hex');
+
+    const sigBuf = Buffer.from(msgSignature.toLowerCase(), 'utf8');
+    const expBuf = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return { ok: false, status: 403, error: '回调签名校验失败' };
+    }
+
+    let plainBuf;
+    try {
+      const key = Buffer.from(aesKeyStr + '=', 'base64');
+      if (key.length !== 32) {
+        return { ok: false, status: 400, error: 'EncodingAESKey 解码长度无效' };
+      }
+      const iv = key.subarray(0, 16);
+      const cipherBuf = Buffer.from(echostr, 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+      decipher.setAutoPadding(false);
+      plainBuf = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
+    } catch (err) {
+      return { ok: false, status: 403, error: 'echostr 解密失败' };
+    }
+
+    if (!plainBuf || plainBuf.length < 21) {
+      return { ok: false, status: 403, error: '解密明文长度异常' };
+    }
+    const pad = plainBuf[plainBuf.length - 1];
+    if (pad < 1 || pad > 32 || pad > plainBuf.length) {
+      return { ok: false, status: 403, error: 'PKCS7 填充字节无效' };
+    }
+    for (let i = plainBuf.length - pad; i < plainBuf.length; i++) {
+      if (plainBuf[i] !== pad) {
+        return { ok: false, status: 403, error: 'PKCS7 填充校验失败' };
+      }
+    }
+    const unpadded = plainBuf.subarray(0, plainBuf.length - pad);
+    if (unpadded.length < 20) {
+      return { ok: false, status: 403, error: '解包长度不足' };
+    }
+    const msgLen = unpadded.readUInt32BE(16);
+    if (20 + msgLen > unpadded.length) {
+      return { ok: false, status: 403, error: '消息长度字段越界' };
+    }
+    const msgText = unpadded.subarray(20, 20 + msgLen).toString('utf8');
+    const receiveId = unpadded.subarray(20 + msgLen).toString('utf8');
+    if (expectedCorpId && receiveId !== expectedCorpId) {
+      return { ok: false, status: 403, error: 'receiveId 与当前 CorpID 不匹配' };
+    }
+    return { ok: true, status: 200, echostr: msgText };
+  }
+
   function appendPushLog(entry) {
     const rec = {
       time: getBeijingNowParts().dateTimeStr,
@@ -617,7 +882,7 @@ function createDailyReportManager(deps) {
         const onlineText = onlineSet.has(r.TargetStoreId) ? '在线' : '离线';
         const ps = getMerchantPauseState(r) || { paused: false, label: '正常接单' };
         const acceptText = ps.paused ? `暂停中（${ps.reason || ps.label}）` : '正常接单';
-        const pushMap = { pushplus: 'PushPlus', wxpusher: 'WxPusher', webhook: 'Webhook' };
+        const pushMap = { wecom: '企业微信', pushplus: 'PushPlus', wxpusher: 'WxPusher', webhook: 'Webhook' };
         const pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) : '未配推送';
         lines.push(`• ${r.MerchantName}（${r.TargetStoreId}）`);
         lines.push(`  状态：${onlineText} / ${acceptText} | 抽成：${formatRuleCommissionLabel(r)} | 推送：${pushText}`);
@@ -750,7 +1015,16 @@ function createDailyReportManager(deps) {
     });
 
     try {
-      if (pushType === 'pushplus') {
+      if (pushType === 'wecom') {
+        await sendWeComMessage(
+          reportConfig.wecom_corp_id,
+          reportConfig.wecom_agent_id,
+          reportConfig.wecom_corp_secret,
+          pushTarget,
+          title,
+          text
+        );
+      } else if (pushType === 'pushplus') {
         await sendPushPlus(pushTarget, title, text);
       } else if (pushType === 'wxpusher') {
         const mUrl = buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
@@ -874,10 +1148,42 @@ function createDailyReportManager(deps) {
           results.push({ target: '老板群（Webhook）', type: 'boss', channel: 'webhook', ok: false, error: err.message });
         }
       }
+      if (reportConfig.wecom_corp_id && reportConfig.wecom_agent_id && reportConfig.wecom_corp_secret && reportConfig.wecom_boss_userid) {
+        bossSentAny = true;
+        try {
+          await sendWeComMessage(
+            reportConfig.wecom_corp_id,
+            reportConfig.wecom_agent_id,
+            reportConfig.wecom_corp_secret,
+            reportConfig.wecom_boss_userid,
+            bossTitle,
+            bossReport.text
+          );
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板（企业微信）',
+            channel: 'wecom',
+            date_label: dateStr,
+            ok: true,
+            detail: isTest ? '测试推送成功' : '推送成功'
+          });
+          results.push({ target: '老板（企业微信）', type: 'boss', channel: 'wecom', ok: true });
+        } catch (err) {
+          appendPushLog({
+            target_type: 'boss',
+            target_name: '老板（企业微信）',
+            channel: 'wecom',
+            date_label: dateStr,
+            ok: false,
+            detail: err.message
+          });
+          results.push({ target: '老板（企业微信）', type: 'boss', channel: 'wecom', ok: false, error: err.message });
+        }
+      }
       if (!bossSentAny && options.onlyBoss) {
         return {
           ok: false,
-          error: '尚未配置完整的飞书应用（App ID + App Secret + 已绑定 open_id）或飞书群 Webhook',
+          error: '尚未配置完整的企业微信应用（CorpID + AgentId + Secret + 老板 UserID）、飞书应用或群 Webhook',
           date: dateStr,
           results
         };
@@ -979,7 +1285,17 @@ function createDailyReportManager(deps) {
       }
       const text = lines.join('\n');
 
-      if (pushType === 'pushplus') {
+      if (pushType === 'wecom') {
+        await sendWeComMessage(
+          reportConfig.wecom_corp_id,
+          reportConfig.wecom_agent_id,
+          reportConfig.wecom_corp_secret,
+          pushTarget,
+          title,
+          text,
+          6000
+        );
+      } else if (pushType === 'pushplus') {
         await sendPushPlus(pushTarget, title, text, 6000);
       } else if (pushType === 'wxpusher') {
         await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, 6000, mUrl);
@@ -1007,7 +1323,9 @@ function createDailyReportManager(deps) {
     sendFeishuAppText,
     sendWebhookText,
     sendPushPlus,
-    sendWxPusher
+    sendWxPusher,
+    sendWeComMessage,
+    verifyWeComCallback
   };
 }
 
