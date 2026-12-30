@@ -1122,7 +1122,7 @@
         var t = document.getElementById('rmDailyPushType').value;
         var lbl = document.getElementById('rmDailyPushTargetLabel');
         var inp = document.getElementById('rmDailyPushTarget');
-        if (t === 'wecom') { lbl.textContent = '企微 UserID（多人用 | 隔开）'; inp.disabled = false; inp.placeholder = '例如：huangjihuang 或 boss1|boss2'; }
+        if (t === 'wecom') { lbl.textContent = '企微 UserID（多人用 | 隔开）'; inp.disabled = false; inp.placeholder = '例如：merchant_01 或 boss1|boss2'; }
         else if (t === 'pushplus') { lbl.textContent = 'PushPlus Token'; inp.disabled = false; inp.placeholder = '输入商户 PushPlus Token'; }
         else if (t === 'wxpusher') { lbl.textContent = 'WxPusher UID'; inp.disabled = false; inp.placeholder = 'UID_...'; }
         else if (t === 'webhook') { lbl.textContent = '群机器人 Webhook 地址'; inp.disabled = false; inp.placeholder = 'https://...'; }
