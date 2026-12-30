@@ -42,6 +42,11 @@ function getBeijingNowParts(nowMs) {
   const pm = prev.getUTCMonth() + 1;
   const pd = prev.getUTCDate();
 
+  const wk = new Date(ms + BJ_OFFSET_MS - 6 * 24 * 3600 * 1000);
+  const wy = wk.getUTCFullYear();
+  const wm = wk.getUTCMonth() + 1;
+  const wd = wk.getUTCDate();
+
   let lmy = y;
   let lmm = m - 1;
   if (lmm <= 0) {
@@ -56,6 +61,7 @@ function getBeijingNowParts(nowMs) {
     dateTimeStr: `${y}-${pad2(m)}-${pad2(d)} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`,
     monthStr: `${y}-${pad2(m)}`,
     prevDateStr: `${py}-${pad2(pm)}-${pad2(pd)}`,
+    weekStartStr: `${wy}-${pad2(wm)}-${pad2(wd)}`,
     prevMonthStr: `${py}-${pad2(pm)}`,
     lastMonthStr: `${lmy}-${pad2(lmm)}`
   };
@@ -167,7 +173,16 @@ function formatTopDishes(dishStats, limit) {
   return list.map((d, i) => `${i + 1}. ${d.name}（${d.qty}份 / ¥${fenToYuan(d.amount_fen)}）`).join('\n');
 }
 
-/** 构建老板全店对账报告纯文本（支持日报/月报/今日实时） */
+/** 格式化规则中的抽成标准文本（兼容 percent / per_order / cost_price） */
+function formatRuleCommissionLabel(rule) {
+  if (!rule) return '0%';
+  const t = String(rule.CommissionType || 'percent').trim().toLowerCase();
+  if (t === 'per_order') return `¥${Number(rule.CommissionPerOrderYuan || 0).toFixed(2)}/单`;
+  if (t === 'cost_price') return '按供货底价差额';
+  return `${Number(rule.CommissionRate || 0)}%`;
+}
+
+/** 构建老板全店或单商户对账报告纯文本（支持日报/周报/月报/今日实时） */
 function buildBossReportText(opts) {
   const brand = opts.brandName || '跨店点单';
   const title = opts.title || '每日对账日报';
@@ -175,30 +190,67 @@ function buildBossReportText(opts) {
   const summary = opts.summary || {};
   const settlement = opts.settlement || { by_merchant: [], totals: {} };
   const totals = settlement.totals || {};
+  const singleRule = opts.singleMerchantRule || null;
+
   const lines = [
-    `【${brand} · ${title}】`,
-    `统计周期：${periodLabel}`,
+    singleRule
+      ? `【${brand} · ${singleRule.MerchantName || singleRule.TargetStoreId} ${title}】`
+      : `【${brand} · ${title}】`,
+    `统计周期：${periodLabel}`
+  ];
+  if (singleRule) {
+    lines.push(`抽成标准：${formatRuleCommissionLabel(singleRule)} | 配送：${singleRule.DeliveryMethod || '商户配送'}`);
+  }
+  lines.push(
     `总单量：${summary.total_count || 0} 笔（已接 ${summary.accepted_count || 0} / 待接 ${summary.pending_count || 0} / 拒单 ${summary.rejected_count || 0} / 取消 ${summary.cancelled_count || 0}）`,
     `已接单成交额：¥${fenToYuan(totals.gross_amount_fen !== undefined ? totals.gross_amount_fen : summary.accepted_amount_fen)}`,
     `应收抽成合计：¥${fenToYuan(totals.commission_amount_fen || 0)}`,
     `抽成后应结商户：¥${fenToYuan(totals.net_settlement_fen || 0)}`
-  ];
+  );
 
-  const byMerchant = Array.isArray(settlement.by_merchant) ? settlement.by_merchant : [];
-  if (byMerchant.length > 0) {
-    lines.push('--- 分商户明细 ---');
+  if (!singleRule) {
+    // 合并结算数据与当前全部已配置合作商户，0 单商户也常显，避免老板误以为没有分商户统计
+    const mergedMap = new Map();
+    const byMerchant = Array.isArray(settlement.by_merchant) ? settlement.by_merchant : [];
     for (const m of byMerchant) {
-      lines.push(
-        `• ${m.merchant_name}：${m.accepted_count}笔 | 成交 ¥${fenToYuan(m.gross_amount_fen)} | 抽成 ${m.commission_label || '0%'}（-¥${fenToYuan(m.commission_amount_fen)}）| 实结 ¥${fenToYuan(m.net_settlement_fen)}`
-      );
+      mergedMap.set(m.store_id, m);
+    }
+    const rules = Array.isArray(opts.rules) ? opts.rules : [];
+    for (const r of rules) {
+      if (!r || !r.TargetStoreId) continue;
+      if (!mergedMap.has(r.TargetStoreId)) {
+        mergedMap.set(r.TargetStoreId, {
+          store_id: r.TargetStoreId,
+          merchant_name: r.MerchantName || r.TargetStoreId,
+          accepted_count: 0,
+          gross_amount_fen: 0,
+          commission_label: formatRuleCommissionLabel(r),
+          commission_amount_fen: 0,
+          net_settlement_fen: 0
+        });
+      }
+    }
+    const mergedList = Array.from(mergedMap.values());
+    if (mergedList.length > 0) {
+      lines.push('--- 分商户明细 ---');
+      for (const m of mergedList) {
+        lines.push(
+          `• ${m.merchant_name}：${m.accepted_count}笔 | 成交 ¥${fenToYuan(m.gross_amount_fen)} | 抽成 ${m.commission_label || '0%'}（-¥${fenToYuan(m.commission_amount_fen)}）| 实结 ¥${fenToYuan(m.net_settlement_fen)}`
+        );
+      }
     }
   }
 
+  const topLimit = singleRule ? 5 : 3;
   if (Array.isArray(opts.dishStats) && opts.dishStats.length > 0) {
-    lines.push('--- 热销 Top 3 ---');
-    lines.push(formatTopDishes(opts.dishStats, 3));
+    lines.push(`--- 热销 Top ${topLimit} ---`);
+    lines.push(formatTopDishes(opts.dishStats, topLimit));
   }
 
+  if (singleRule) {
+    const mUrl = buildMerchantViewUrl(opts.publicBaseUrl, singleRule.TargetStoreId);
+    if (mUrl) lines.push(`商户明细：${mUrl}`);
+  }
   const adminUrl = buildAdminViewUrl(opts.publicBaseUrl);
   if (adminUrl) {
     lines.push(`总控后台：${adminUrl}`);
@@ -244,6 +296,10 @@ function createDailyReportManager(deps) {
   const writeAtomicFsync = deps.writeAtomicFsync;
   const ensureDataDir = deps.ensureDataDir;
   const getRules = deps.getRules;
+  const getOnlineMerchantIds = typeof deps.getOnlineMerchantIds === 'function' ? deps.getOnlineMerchantIds : (() => []);
+  const getMerchantPauseState = typeof deps.getMerchantPauseState === 'function'
+    ? deps.getMerchantPauseState
+    : (() => ({ paused: false, label: '正常接单' }));
   const queryOrders = deps.queryOrders;
   const buildSettlementSummary = deps.buildSettlementSummary;
   const buildDishStats = deps.buildDishStats;
@@ -533,11 +589,73 @@ function createDailyReportManager(deps) {
     return rec;
   }
 
-  /** 生成老板端指定周期的对账报告文本（供飞书查账机器人与日报复用） */
-  function buildBossQueryReport(preset) {
+  /** 按 TargetStoreId 或 MerchantName 模糊匹配合作商户（精确优先，其次包含） */
+  function findMerchantRule(queryText) {
+    const q = String(queryText || '').trim().toLowerCase();
+    if (!q) return null;
+    const rules = getRules() || [];
+    const exact = rules.find((r) =>
+      String(r.TargetStoreId || '').toLowerCase() === q ||
+      String(r.MerchantName || '').toLowerCase() === q
+    );
+    if (exact) return exact;
+    return rules.find((r) =>
+      String(r.MerchantName || '').toLowerCase().includes(q) ||
+      String(r.TargetStoreId || '').toLowerCase().includes(q)
+    ) || null;
+  }
+
+  /** 生成老板端合作商户清单与实时状态文本 */
+  function buildMerchantListReport() {
+    const rules = getRules() || [];
+    const onlineSet = new Set(getOnlineMerchantIds() || []);
+    const lines = [`【${brandName} · 合作商户清单（共 ${rules.length} 家）】`];
+    if (rules.length === 0) {
+      lines.push('暂未配置任何合作商户，请登录总控后台添加。');
+    } else {
+      for (const r of rules) {
+        const onlineText = onlineSet.has(r.TargetStoreId) ? '在线' : '离线';
+        const ps = getMerchantPauseState(r) || { paused: false, label: '正常接单' };
+        const acceptText = ps.paused ? `暂停中（${ps.reason || ps.label}）` : '正常接单';
+        const pushMap = { pushplus: 'PushPlus', wxpusher: 'WxPusher', webhook: 'Webhook' };
+        const pushText = (r.DailyPushType && r.DailyPushTarget) ? (pushMap[r.DailyPushType] || r.DailyPushType) : '未配推送';
+        lines.push(`• ${r.MerchantName}（${r.TargetStoreId}）`);
+        lines.push(`  状态：${onlineText} / ${acceptText} | 抽成：${formatRuleCommissionLabel(r)} | 推送：${pushText}`);
+      }
+      const sample = rules[0].MerchantName;
+      lines.push('--- 快捷查单 ---');
+      lines.push(`直接发商户名查本月，例如：「${sample}」「今日 ${sample}」「昨日 ${sample}」「周报 ${sample}」`);
+    }
+    const adminUrl = buildAdminViewUrl(reportConfig.public_base_url);
+    if (adminUrl) lines.push(`总控后台：${adminUrl}`);
+    return { periodLabel: '实时清单', summary: { total_count: rules.length }, settlement: { by_merchant: [], totals: {} }, text: lines.join('\n') };
+  }
+
+  /** 生成老板端指定周期（及可选单商户）的对账报告文本（供飞书查账机器人与日报复用） */
+  function buildBossQueryReport(preset, merchantQuery) {
     const bj = getBeijingNowParts();
     const p = String(preset || 'today').trim().toLowerCase();
+    const rules = getRules() || [];
+
+    if (p === 'merchants' || p === '商户' || p === '商户列表' || p === '合作商户') {
+      return buildMerchantListReport();
+    }
+
+    let singleRule = null;
+    const rawM = String(merchantQuery || '').trim();
+    if (rawM) {
+      singleRule = findMerchantRule(rawM);
+      if (!singleRule) {
+        const names = rules.map((r) => r.MerchantName).filter(Boolean).join('、') || '暂无';
+        return {
+          ok: false,
+          error: `未找到合作商户「${rawM}」。\n当前已配置商户：${names}\n发送「帮助」查看可用指令。`
+        };
+      }
+    }
+
     const params = new URLSearchParams();
+    if (singleRule) params.set('merchant', singleRule.TargetStoreId);
     let title = '实时对账快报';
     let periodLabel = bj.dateStr;
 
@@ -546,6 +664,11 @@ function createDailyReportManager(deps) {
       params.set('to', bj.prevDateStr);
       title = '昨日对账日报';
       periodLabel = bj.prevDateStr;
+    } else if (p === 'week' || p === '周报' || p === '近7日' || p === '近7天' || p === '本周') {
+      params.set('from', bj.weekStartStr);
+      params.set('to', bj.dateStr);
+      title = '近7日对账周报';
+      periodLabel = `${bj.weekStartStr} 至 ${bj.dateStr}`;
     } else if (p === 'month' || p === '本月') {
       params.set('month', bj.monthStr);
       title = '本月累计对账';
@@ -576,6 +699,8 @@ function createDailyReportManager(deps) {
       summary: qRes.summary,
       settlement: stl,
       dishStats: dishes,
+      rules,
+      singleMerchantRule: singleRule,
       publicBaseUrl: reportConfig.public_base_url
     });
     return { periodLabel, summary: qRes.summary, settlement: stl, text };

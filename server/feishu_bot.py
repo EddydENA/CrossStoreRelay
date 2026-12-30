@@ -140,15 +140,19 @@ def normalize_command(raw_text):
 
 
 def handle_command(open_id, cmd):
-    lower = cmd.lower()
+    clean = (cmd or "").strip()
+    lower = clean.lower()
     if lower in ("帮助", "help", "?", "？", "菜单"):
         return (
             "可用指令：\n"
             "• 绑定 — 绑定当前飞书账号为老板接收号\n"
-            "• 今日 / 今天 — 查看今日实时对账快报\n"
-            "• 昨日 / 昨天 — 查看昨日对账日报\n"
-            "• 本月 — 查看本月累计对账\n"
-            "• 上月 — 查看上月结账对账单\n"
+            "• 商户 — 查看全部合作商户在线/暂停状态与抽成标准\n"
+            "• 今日 / 今天 — 查看全店今日实时对账快报（含分商户明细）\n"
+            "• 昨日 / 昨天 — 查看全店昨日对账日报\n"
+            "• 周报 / 近7日 — 查看全店近 7 日对账周报\n"
+            "• 本月 — 查看全店本月累计对账\n"
+            "• 上月 — 查看全店上月结账对账单\n"
+            "• 按商户单查 — 直接发商户名查本月，或发「今日 商户名」「昨日 商户名」「周报 商户名」「本月 商户名」「上月 商户名」\n"
             "• 推送测试 — 向老板通道发送一条测试日报"
         )
 
@@ -156,11 +160,29 @@ def handle_command(open_id, cmd):
         status, res = call_relay_api("/api/admin/feishu/bind-boss", {"open_id": open_id})
         if status == 200 and res.get("ok"):
             if res.get("already_bound_same"):
-                return "当前飞书账号已绑定为老板查账与日报接收号，可直接发送「今日」查询。"
-            return "绑定成功！后续每日对账单将自动私聊推送至此账号。\n可立即发送「今日」或「昨日」查账。"
+                return "当前飞书账号已绑定为老板查账与日报接收号，可直接发送「今日」或「商户」查询。"
+            return "绑定成功！后续每日对账单将自动私聊推送至此账号。\n可立即发送「今日」「周报」或「商户」查看。"
         return f"绑定失败：{res.get('error', '请检查中转服务是否正常运行')}"
 
-    # 查询类与测试指令严格校验已绑定老板 open_id
+    if lower in ("商户", "商户列表", "合作商户", "商家", "店铺", "merchants"):
+        status, res = call_relay_api(
+            "/api/admin/daily-report/query",
+            {"preset": "merchants", "open_id": open_id},
+        )
+        if status == 200 and res.get("ok"):
+            return res.get("text") or "暂无合作商户"
+        return res.get("error") or "查询失败，请先发送「绑定」完成老板账号绑定。"
+
+    if lower in ("推送测试", "测试推送", "测试"):
+        status, res = call_relay_api(
+            "/api/admin/daily-report/test",
+            {"only_boss": True, "open_id": open_id},
+        )
+        if status == 200 and res.get("ok"):
+            return "已触发测试日报推送，请稍候查收。"
+        return f"测试推送未成功：{res.get('error', '请检查飞书推送配置')}"
+
+    # 查询类指令严格校验已绑定老板 open_id，支持全店与「周期 + 商户名」单查
     preset_map = {
         "今日": "today",
         "今天": "today",
@@ -168,6 +190,11 @@ def handle_command(open_id, cmd):
         "昨日": "yesterday",
         "昨天": "yesterday",
         "yesterday": "yesterday",
+        "周报": "week",
+        "近7日": "week",
+        "近7天": "week",
+        "本周": "week",
+        "week": "week",
         "本月": "month",
         "month": "month",
         "上月": "last_month",
@@ -182,16 +209,30 @@ def handle_command(open_id, cmd):
             return res.get("text") or "暂无对账数据"
         return res.get("error") or "查询失败，请先发送「绑定」完成老板账号绑定。"
 
-    if lower in ("推送测试", "测试推送", "测试"):
+    # 支持「今日 某商户」「今日某商户」「周报 某商户」等组合单查
+    for kw in sorted(preset_map.keys(), key=len, reverse=True):
+        if lower.startswith(kw) and len(clean) > len(kw):
+            merchant_q = clean[len(kw):].strip()
+            if merchant_q and len(merchant_q) <= 30:
+                status, res = call_relay_api(
+                    "/api/admin/daily-report/query",
+                    {"preset": preset_map[kw], "merchant": merchant_q, "open_id": open_id},
+                )
+                if status == 200 and res.get("ok"):
+                    return res.get("text") or "暂无对账数据"
+                return res.get("error") or "查询失败，请发送「商户」查看可查商户。"
+
+    # 直接发送商户名或 ID（默认查询该商户本月累计对账）
+    if clean and len(clean) <= 30:
         status, res = call_relay_api(
-            "/api/admin/daily-report/test",
-            {"only_boss": True, "open_id": open_id},
+            "/api/admin/daily-report/query",
+            {"preset": "month", "merchant": clean, "open_id": open_id},
         )
         if status == 200 and res.get("ok"):
-            return "已触发测试日报推送，请稍候查收。"
-        return f"测试推送未成功：{res.get('error', '请检查飞书推送配置')}"
+            return res.get("text") or "暂无对账数据"
+        return res.get("error") or "未识别的指令。发送「帮助」查看可用指令。"
 
-    return "未识别的指令。发送「帮助」查看可用指令（绑定 / 今日 / 昨日 / 本月 / 上月）。"
+    return "未识别的指令。发送「帮助」查看可用指令（绑定 / 商户 / 今日 / 昨日 / 周报 / 本月 / 上月）。"
 
 
 def reply_message(client, message_id, open_id, text):

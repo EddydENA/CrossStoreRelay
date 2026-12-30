@@ -3072,6 +3072,14 @@ const dailyReport = createDailyReportManager({
   writeAtomicFsync,
   ensureDataDir,
   getRules: () => currentRules,
+  getOnlineMerchantIds: () => {
+    const ids = new Set();
+    for (const c of clients.values()) {
+      if (c.authenticated && c.role === 'merchant' && c.storeId) ids.add(c.storeId);
+    }
+    return Array.from(ids);
+  },
+  getMerchantPauseState,
   queryOrders,
   buildSettlementSummary,
   buildDishStats,
@@ -3499,7 +3507,11 @@ async function handleAdminApi(req, res, reqUrl) {
         sendJsonResponse(res, 403, { ok: false, error: '尚未绑定或无查询权限，请先在老板飞书号发送「绑定」' });
         return;
       }
-      const report = dailyReport.buildBossQueryReport(body.preset || 'today');
+      const report = dailyReport.buildBossQueryReport(body.preset || 'today', body.merchant || '');
+      if (report && report.ok === false) {
+        sendJsonResponse(res, 400, { ok: false, error: report.error });
+        return;
+      }
       sendJsonResponse(res, 200, Object.assign({ ok: true }, report));
     } catch (err) {
       sendJsonResponse(res, 400, { ok: false, error: err.message });
