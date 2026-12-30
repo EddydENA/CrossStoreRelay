@@ -424,10 +424,7 @@ namespace CrossStoreRelay.Client.Modules
                 if (!AppConfig.TryLoad(_configFilePath, out local, out err)) return;
                 local.AutoAcceptEnabled = enabled;
                 SuppressHotReload();
-                string tmp = _configFilePath + ".auto.tmp";
-                File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
-                if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
-                File.Move(tmp, _configFilePath);
+                WriteAllTextAtomic(_configFilePath, _configFilePath + ".auto.tmp", JsonHelper.SerializePretty(local));
             }
             catch (Exception ex)
             {
@@ -458,10 +455,7 @@ namespace CrossStoreRelay.Client.Modules
                         Directory.CreateDirectory(dir);
                     }
                     SuppressHotReload();
-                    string tmp = _configFilePath + ".ui.tmp";
-                    File.WriteAllText(tmp, JsonHelper.SerializePretty(updated), new UTF8Encoding(false));
-                    if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
-                    File.Move(tmp, _configFilePath);
+                    WriteAllTextAtomic(_configFilePath, _configFilePath + ".ui.tmp", JsonHelper.SerializePretty(updated));
                 }
 
                 lock (_configLock)
@@ -523,10 +517,7 @@ namespace CrossStoreRelay.Client.Modules
                 local.Printer.PrinterName = printerName ?? "";
                 local.Printer.EnablePrint = true;
                 SuppressHotReload();
-                string tmp = _configFilePath + ".prt.tmp";
-                File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
-                if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
-                File.Move(tmp, _configFilePath);
+                WriteAllTextAtomic(_configFilePath, _configFilePath + ".prt.tmp", JsonHelper.SerializePretty(local));
             }
             catch (Exception ex)
             {
@@ -1709,6 +1700,27 @@ namespace CrossStoreRelay.Client.Modules
         /// <summary>
         /// 仅将云端下发的 MerchantRoutes 原子回写至本地 config.json，完整保留本地 AuthToken/Role/路径等字段。
         /// </summary>
+        /// <summary>
+        /// Windows 断电安全原子写文件（写临时文件 + Flush(true) 刷入磁盘 + File.Replace 原子替换）。
+        /// </summary>
+        private static void WriteAllTextAtomic(string targetPath, string tmpPath, string content)
+        {
+            byte[] bytes = new UTF8Encoding(false).GetBytes(content ?? "");
+            using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(targetPath))
+            {
+                File.Replace(tmpPath, targetPath, null, true);
+            }
+            else
+            {
+                File.Move(tmpPath, targetPath);
+            }
+        }
+
         private void PersistRoutesToLocalConfig(List<MerchantRouteRule> routes)
         {
             if (string.IsNullOrEmpty(_configFilePath) || !File.Exists(_configFilePath)) return;
@@ -1719,10 +1731,7 @@ namespace CrossStoreRelay.Client.Modules
                 if (!AppConfig.TryLoad(_configFilePath, out local, out err)) return;
                 local.MerchantRoutes = routes;
                 SuppressHotReload();
-                string tmp = _configFilePath + ".sync.tmp";
-                File.WriteAllText(tmp, JsonHelper.SerializePretty(local), new UTF8Encoding(false));
-                if (File.Exists(_configFilePath)) File.Delete(_configFilePath);
-                File.Move(tmp, _configFilePath);
+                WriteAllTextAtomic(_configFilePath, _configFilePath + ".sync.tmp", JsonHelper.SerializePretty(local));
             }
             catch (Exception ex)
             {
@@ -1790,10 +1799,7 @@ namespace CrossStoreRelay.Client.Modules
                 {
                     Directory.CreateDirectory(dir);
                 }
-                string tmp = _archiveFilePath + ".tmp";
-                File.WriteAllText(tmp, JsonHelper.Serialize(_archivedOrderList), new UTF8Encoding(false));
-                if (File.Exists(_archiveFilePath)) File.Delete(_archiveFilePath);
-                File.Move(tmp, _archiveFilePath);
+                WriteAllTextAtomic(_archiveFilePath, _archiveFilePath + ".tmp", JsonHelper.Serialize(_archivedOrderList));
             }
             catch (Exception ex)
             {

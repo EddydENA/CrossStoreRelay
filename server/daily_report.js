@@ -495,17 +495,21 @@ function createDailyReportManager(deps) {
     return { code: j.code || 200 };
   }
 
-  /** WxPusher 微信推送 */
-  async function sendWxPusher(appToken, uid, title, text, timeoutMs) {
+  /** WxPusher 微信推送（可选 url 字段支持商户在微信卡片中点击直达接单/对账控制台） */
+  async function sendWxPusher(appToken, uid, title, text, timeoutMs, targetUrl) {
     if (!appToken) throw new Error('未在后台配置全局 WxPusher AppToken');
     if (!uid) throw new Error('未填写商户 WxPusher UID');
-    const resp = await postJson(endpoints.wxpusherUrl, {
+    const body = {
       appToken: String(appToken).trim(),
       summary: String(title || '每日对账单').slice(0, 60),
       content: String(text || ''),
       contentType: 1,
       uids: [String(uid).trim()]
-    }, null, timeoutMs);
+    };
+    if (targetUrl && isValidHttpUrl(targetUrl)) {
+      body.url = String(targetUrl).trim();
+    }
+    const resp = await postJson(endpoints.wxpusherUrl, body, null, timeoutMs);
     const j = resp.json || {};
     if (resp.status < 200 || resp.status >= 300 || (j.code !== undefined && j.code !== 1000)) {
       throw new Error(`WxPusher 发送失败: ${j.msg || ('HTTP ' + resp.status)}`);
@@ -624,7 +628,8 @@ function createDailyReportManager(deps) {
       if (pushType === 'pushplus') {
         await sendPushPlus(pushTarget, title, text);
       } else if (pushType === 'wxpusher') {
-        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text);
+        const mUrl = buildMerchantViewUrl(reportConfig.public_base_url, rule.TargetStoreId);
+        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, undefined, mUrl);
       } else if (pushType === 'webhook') {
         await sendWebhookText(pushTarget, title, text);
       } else {
@@ -852,7 +857,7 @@ function createDailyReportManager(deps) {
       if (pushType === 'pushplus') {
         await sendPushPlus(pushTarget, title, text, 6000);
       } else if (pushType === 'wxpusher') {
-        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, 6000);
+        await sendWxPusher(reportConfig.wxpusher_app_token, pushTarget, title, text, 6000, mUrl);
       } else if (pushType === 'webhook') {
         await sendWebhookText(pushTarget, title, text, 6000);
       } else {

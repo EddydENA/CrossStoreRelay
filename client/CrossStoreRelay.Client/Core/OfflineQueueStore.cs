@@ -99,7 +99,27 @@ namespace CrossStoreRelay.Client.Core
             lock (_sync)
             {
                 _items.Clear();
-                if (!File.Exists(_filePath)) return;
+                if (!File.Exists(_filePath))
+                {
+                    string orphanTmp = _filePath + ".tmp";
+                    if (File.Exists(orphanTmp))
+                    {
+                        try
+                        {
+                            File.Move(orphanTmp, _filePath);
+                            Logger.Warn("检测到上次异常断电遗留的离线队列临时文件，已自动恢复: " + _filePath);
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Error("恢复离线队列临时文件失败: " + orphanTmp, ex);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        return;
+                    }
+                }
                 try
                 {
                     string[] lines = File.ReadAllLines(_filePath, Encoding.UTF8);
@@ -136,9 +156,13 @@ namespace CrossStoreRelay.Client.Core
                 }
                 if (File.Exists(_filePath))
                 {
-                    File.Delete(_filePath);
+                    // Windows 内核级原子替换，杜绝 Delete->Move 瞬间断电导致离线队列丢失
+                    File.Replace(tempPath, _filePath, null, true);
                 }
-                File.Move(tempPath, _filePath);
+                else
+                {
+                    File.Move(tempPath, _filePath);
+                }
             }
             catch (Exception ex)
             {
