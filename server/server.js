@@ -854,15 +854,16 @@ function tryAuthenticate(session, token, storeId, role) {
       // 严禁商户专属密钥冒充网吧前台发单
       authorized = (cleanToken === frontTok) || (adminTok && cleanToken === adminTok);
     } else if (role === 'merchant') {
-      if (merchTok) {
-        authorized = (cleanToken === merchTok) || (adminTok && cleanToken === adminTok);
-      } else {
-        authorized = (cleanToken === frontTok) || (adminTok && cleanToken === adminTok);
-      }
+      authorized = isMerchantTokenAllowed(cleanToken, storeId);
     } else if (role === 'viewer') {
-      authorized = (adminTok && cleanToken === adminTok) ||
-        (cleanToken === frontTok) ||
-        (merchTok && cleanToken === merchTok);
+      if (hasDedicatedAdminToken() && isRegisteredMerchant(storeId)) {
+        // 正式三级密钥模式下，禁止前台密钥以 viewer 身份窃听合作商户订单
+        authorized = (adminTok && cleanToken === adminTok) || (merchTok && cleanToken === merchTok);
+      } else {
+        authorized = (adminTok && cleanToken === adminTok) ||
+          (cleanToken === frontTok) ||
+          (merchTok && cleanToken === merchTok);
+      }
     }
   }
 
@@ -1401,7 +1402,25 @@ function handleCallAlert(session, msg) {
   }
 
   const payload = msg.payload || {};
-  const storeId = msg.source_store_id || msg.store_id || session.storeId;
+  // 严格限定仅前台角色可发呼叫，且强制锁定来源门店为 session.storeId，禁止跨店伪造
+  if (session.role !== 'frontdesk') {
+    log('WARN', `非前台角色越权发送呼叫提醒被拦截: ${session.id} role=${session.role} store=${session.storeId}`);
+    const errAck = buildEnvelope('call_ack', {
+      ref_msg_id: msg.msg_id || '',
+      call_id: payload.call_id || '',
+      delivered_count: 0,
+      ok: false,
+      message: '无权发送呼叫提醒'
+    }, {
+      store_id: 'server',
+      source_store_id: session.storeId
+    });
+    saveIdempotentAck(session, msg, errAck);
+    sendJson(session, errAck);
+    return;
+  }
+
+  const storeId = session.storeId;
 
   const forwardMsg = buildEnvelope('call_alert', payload, {
     msg_id: msg.msg_id || genMsgId(),
@@ -1414,7 +1433,7 @@ function handleCallAlert(session, msg) {
   for (const client of clients.values()) {
     if (!client.authenticated) continue;
     if (client.id === session.id) continue;
-    if (client.storeId === storeId) {
+    if (client.storeId === storeId && (client.role === 'frontdesk' || client.role === 'viewer')) {
       if (sendJson(client, forwardMsg)) delivered++;
     }
   }
@@ -1677,16 +1696,30 @@ function isAdminAuthorized(req, reqUrl) {
   return Boolean(token && adminTok && token === adminTok);
 }
 
-/** 校验指定合作商户只读对账 API Token（允许老板 adminToken 或该商户专属 MerchantToken） */
-function isMerchantAuthorized(req, reqUrl, storeId) {
-  const token = (req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
+/** 判断 store_id 是否为已注册的合作商户 */
+function isRegisteredMerchant(storeId) {
+  const id = String(storeId || '').trim();
+  return Boolean(id && currentRules.some((r) => r.TargetStoreId === id));
+}
+
+/** 统一校验合作商户密钥（启用独立 adminToken 时禁止未注册商户或无专属密钥回退使用前台 authToken） */
+function isMerchantTokenAllowed(cleanToken, storeId) {
+  const token = String(cleanToken || '').trim();
   if (!token) return false;
   const adminTok = getEffectiveAdminToken();
   if (adminTok && token === adminTok) return true;
+  if (!isRegisteredMerchant(storeId)) return false;
   const merchTok = getMerchantTokenForStore(storeId);
   if (merchTok) return token === merchTok;
-  // 若该商户尚未分配专属密钥，仅回退允许 authToken（兼容旧单密钥环境）
+  // 正式三级密钥模式下严禁回退前台 authToken；仅兼容旧单密钥调试模式
+  if (hasDedicatedAdminToken()) return false;
   return Boolean(config.authToken && token === config.authToken);
+}
+
+/** 校验指定合作商户只读对账 API Token（允许老板 adminToken 或该商户专属 MerchantToken） */
+function isMerchantAuthorized(req, reqUrl, storeId) {
+  const token = (req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
+  return isMerchantTokenAllowed(token, storeId);
 }
 
 function sendJsonResponse(res, statusCode, obj) {
@@ -2146,9 +2179,7 @@ async function handleMerchantApi(req, res, reqUrl) {
       sendDownloadAuthErrorHtml(res, 400, '缺少或无效的商户编号');
       return;
     }
-    const adminTok = getEffectiveAdminToken();
-    const merchTok = getMerchantTokenForStore(storeId);
-    const ok = Boolean(formTok && ((adminTok && formTok === adminTok) || (merchTok ? formTok === merchTok : (config.authToken && formTok === config.authToken))));
+    const ok = isMerchantTokenAllowed(formTok, storeId);
     if (!ok) {
       recordAuthFailure(ip);
       sendDownloadAuthErrorHtml(res, 401, '导出失败：请填写正确的商户专属密钥');
@@ -2204,9 +2235,7 @@ async function handleMerchantApi(req, res, reqUrl) {
       sendDownloadAuthErrorHtml(res, 400, '缺少或无效的商户编号');
       return;
     }
-    const adminTok = getEffectiveAdminToken();
-    const merchTok = getMerchantTokenForStore(storeId);
-    const ok = Boolean(formTok && ((adminTok && formTok === adminTok) || (merchTok ? formTok === merchTok : (config.authToken && formTok === config.authToken))));
+    const ok = isMerchantTokenAllowed(formTok, storeId);
     if (!ok) {
       recordAuthFailure(ip);
       sendDownloadAuthErrorHtml(res, 401, '导出失败：请填写正确的商户专属密钥');

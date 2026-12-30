@@ -436,3 +436,8 @@ Created（采集到新单）
 - HTTP 接口：`POST /api/merchant/pause?store_id=<id>`（允许该商户专属密钥或老板 `adminToken`，严禁跨店越权）。
 - WebSocket 消息：商户端发送 `merchant_pause_update`，服务端回发 `merchant_pause_ack` 并通过 `merchant_profile_sync`（含 `pause_state`）与 `config_sync` 广播给在线同店商户与前台。
 - 定时暂停到期后由服务端每 10 秒自动恢复并广播；暂停期间新单不推商户、不计成交额（HTTP 返回 `400 MERCHANT_PAUSED`；WS 自动落盘为 `Rejected` 终态并向来源前台回传 `order_status_update`）。
+
+### 4. 严格三级密钥隔离与防跨店伪造（`v1.0.2` 加固）
+- 启用独立 `adminToken` 的正式模式下，未在 `rules.json` 注册的 `store_id` 或未分配专属 `MerchantToken` 的商户，一律拒绝使用前台 `authToken` 访问商户 HTTP API（`/api/merchant/orders*`、`/api/merchant/pause`、POST 导出）或建立 `role=merchant` WebSocket 连接（返回 `401` / `auth_error`）。
+- 启用独立 `adminToken` 时，禁止使用前台 `authToken` 以 `role=viewer` 订阅任何已注册合作商户的 `store_id`，防止旁路窃听商户订单。
+- `call_alert` 呼叫事件严格限定仅 `role=frontdesk` 可发送，且服务端强制锁定 `store_id = session.storeId`，仅转发给同门店 `frontdesk` / `viewer`，绝不转发给任何 `merchant` 连接。
