@@ -35,6 +35,7 @@ namespace CrossStoreRelay.Client.UI
         private Button _btnPauseAccept;
         private Timer _pauseUiTimer;
         private CheckBox _chkShowArchived;
+        private TodaySummaryForm _todaySummaryForm;
         private readonly Dictionary<string, Form> _activeAvailPopups = new Dictionary<string, Form>(StringComparer.OrdinalIgnoreCase);
 
         public bool AllowRealClose { get; set; }
@@ -244,6 +245,10 @@ namespace CrossStoreRelay.Client.UI
                 };
                 flow.Controls.Add(_cboPrinter);
             }
+
+            Button btnTodaySummary = MakeButton("当日流水", Color.FromArgb(37, 99, 235));
+            btnTodaySummary.Click += OnTodaySummaryClick;
+            flow.Controls.Add(btnTodaySummary);
 
             Button btnSettings = MakeButton("系统设置", Color.FromArgb(15, 118, 110));
             btnSettings.Click += OnSettingsClick;
@@ -922,6 +927,21 @@ namespace CrossStoreRelay.Client.UI
             {
                 MessageBox.Show("订单已完结或不存在，无法重发", "防误操作锁", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private void OnTodaySummaryClick(object sender, EventArgs e)
+        {
+            if (_todaySummaryForm != null && !_todaySummaryForm.IsDisposed)
+            {
+                _todaySummaryForm.WindowState = FormWindowState.Normal;
+                _todaySummaryForm.BringToFront();
+                _todaySummaryForm.Activate();
+                return;
+            }
+            _todaySummaryForm = new TodaySummaryForm(_core.Config, _ordering, _isMerchant);
+            if (this.Icon != null) _todaySummaryForm.Icon = this.Icon;
+            _todaySummaryForm.FormClosed += delegate { _todaySummaryForm = null; };
+            _todaySummaryForm.Show(this);
         }
 
         private void OnSettingsClick(object sender, EventArgs e)

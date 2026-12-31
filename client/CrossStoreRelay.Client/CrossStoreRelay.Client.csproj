@@ -64,6 +64,7 @@
     <Compile Include="Modules\CallingModule.cs" />
     <Compile Include="UI\FloatingBallForm.cs" />
     <Compile Include="UI\DashboardForm.cs" />
+    <Compile Include="UI\TodaySummaryForm.cs" />
     <Compile Include="UI\SettingsForm.cs" />
     <Compile Include="UI\TrayManager.cs" />
   </ItemGroup>

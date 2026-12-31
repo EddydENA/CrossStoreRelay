@@ -4303,6 +4303,11 @@ async function handleMerchantApi(req, res, reqUrl) {
     return;
   }
 
+  if (p === '/api/merchant/today-summary' && req.method === 'GET') {
+    sendJsonResponse(res, 200, buildTodaySummaryPayload('merchant', storeId));
+    return;
+  }
+
   if (p === '/api/merchant/orders' && req.method === 'GET') {
     const result = queryOrders(isolatedParams);
     // 严格传入 null，强制使用网吧总控台保存的抽成方式与标准，禁止商户端传参篡改
@@ -4377,7 +4382,147 @@ async function handleMerchantApi(req, res, reqUrl) {
   sendJsonResponse(res, 404, { ok: false, error: '未知商户接口' });
 }
 
-/** 校验员工端 API 鉴权（支持 StaffToken / 短期免登 st / 老板 MerchantToken / 总控 AdminToken） */
+/**
+ * 构造严格锁定北京时间「今日」的分商户流水汇总（仅含原价与笔数，彻底剥离抽成/实结）
+ */
+function buildTodaySummaryPayload(role, storeId) {
+  const todayStr = formatDateLocal(unixNow());
+  const merchantMap = new Map();
+  const orders = [];
+
+  if (role === 'merchant') {
+    const rule = currentRules.find((r) => r.TargetStoreId === storeId);
+    merchantMap.set(storeId, {
+      store_id: storeId,
+      merchant_name: rule ? (rule.MerchantName || storeId) : storeId,
+      accepted_count: 0,
+      accepted_amount_fen: 0,
+      accepted_amount_yuan: '0.00',
+      rejected_count: 0,
+      cancelled_count: 0,
+      pending_count: 0
+    });
+  }
+
+  let totalAccepted = 0;
+  let totalAcceptedFen = 0;
+  let totalRejected = 0;
+  let totalCancelled = 0;
+  let totalPending = 0;
+
+  for (const entry of orderCache.values()) {
+    if (!entry || !entry.data) continue;
+    const d = entry.data;
+    if (formatDateLocal(d.created_at) !== todayStr) continue;
+    if (role === 'frontdesk') {
+      if (entry.sourceStoreId !== storeId) continue;
+    } else if (role === 'merchant') {
+      if (entry.targetStoreId !== storeId) continue;
+    } else {
+      continue;
+    }
+
+    const mId = entry.targetStoreId || d.target_store_id || 'unknown';
+    let bucket = merchantMap.get(mId);
+    if (!bucket) {
+      const r = currentRules.find((x) => x.TargetStoreId === mId);
+      bucket = {
+        store_id: mId,
+        merchant_name: (r && r.MerchantName) || d.merchant_name || d.merchant_name_snapshot || mId,
+        accepted_count: 0,
+        accepted_amount_fen: 0,
+        accepted_amount_yuan: '0.00',
+        rejected_count: 0,
+        cancelled_count: 0,
+        pending_count: 0
+      };
+      merchantMap.set(mId, bucket);
+    }
+
+    const amtFen = Number(d.total_amount_fen || 0);
+    if (entry.status === 'Accepted') {
+      bucket.accepted_count += 1;
+      bucket.accepted_amount_fen += amtFen;
+      totalAccepted += 1;
+      totalAcceptedFen += amtFen;
+    } else if (entry.status === 'Rejected') {
+      bucket.rejected_count += 1;
+      totalRejected += 1;
+    } else if (entry.status === 'Cancelled') {
+      bucket.cancelled_count += 1;
+      totalCancelled += 1;
+    } else if (entry.status === 'Pending') {
+      bucket.pending_count += 1;
+      totalPending += 1;
+    }
+
+    const safeOrd = buildStaffSafeOrder(d);
+    if (safeOrd) {
+      safeOrd.merchant_name = bucket.merchant_name;
+      orders.push(safeOrd);
+    }
+  }
+
+  const byMerchant = Array.from(merchantMap.values()).map((b) => Object.assign({}, b, {
+    accepted_amount_yuan: (Math.round(b.accepted_amount_fen) / 100).toFixed(2)
+  }));
+  byMerchant.sort((a, b) => (b.accepted_amount_fen - a.accepted_amount_fen) || a.merchant_name.localeCompare(b.merchant_name, 'zh-CN'));
+  orders.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+
+  return {
+    ok: true,
+    role: role,
+    store_id: storeId,
+    today: todayStr,
+    by_merchant: byMerchant,
+    totals: {
+      accepted_count: totalAccepted,
+      accepted_amount_fen: totalAcceptedFen,
+      accepted_amount_yuan: (Math.round(totalAcceptedFen) / 100).toFixed(2),
+      rejected_count: totalRejected,
+      cancelled_count: totalCancelled,
+      pending_count: totalPending,
+      total_count: orders.length
+    },
+    orders: orders
+  };
+}
+
+/** 处理前台「仅当日」分商户流水汇总接口（严禁商户/员工密钥越权调用） */
+async function handleFrontdeskApi(req, res, reqUrl) {
+  const p = reqUrl.pathname;
+  const ip = getClientIp(req);
+  const storeId = String(reqUrl.searchParams.get('store_id') || req.headers['x-store-id'] || '').trim();
+  if (!storeId || !/^[a-zA-Z0-9_-]+$/.test(storeId)) {
+    sendJsonResponse(res, 400, { ok: false, error: '缺少或无效的 store_id 参数' });
+    return;
+  }
+  const limitScope = `frontdesk:${storeId}`;
+  const lockedSec = isIpLocked(ip, limitScope);
+  if (lockedSec > 0) {
+    sendJsonResponse(res, 429, { ok: false, error: `尝试次数过多，请 ${lockedSec} 秒后再试` });
+    return;
+  }
+  const tok = String(req.headers['x-auth-token'] || reqUrl.searchParams.get('token') || '').trim();
+  const frontTok = String(config.authToken || '').trim();
+  const adminTok = getEffectiveAdminToken();
+  const okTok = Boolean(tok) && (safeTokenEqual(tok, frontTok) || safeTokenEqual(tok, adminTok));
+  if (!okTok || !isStoreAllowed(storeId)) {
+    recordAuthFailure(ip, limitScope);
+    sendJsonResponse(res, 401, { ok: false, error: '鉴权失败，请使用前台专属密钥' });
+    return;
+  }
+  clearAuthFailure(ip, limitScope);
+
+  if (p === '/api/frontdesk/today-summary' && req.method === 'GET') {
+    sendJsonResponse(res, 200, buildTodaySummaryPayload('frontdesk', storeId));
+    return;
+  }
+
+  sendJsonResponse(res, 404, { ok: false, error: '未知前台接口' });
+}
+
+  /** 校验员工端 API 鉴权（支持 StaffToken / 短期免登 st / 老板 MerchantToken / 总控 AdminToken） */
 function resolveStaffApiAuth(req, reqUrl, storeId) {
   const shortTok = String(req.headers['x-staff-short-token'] || reqUrl.searchParams.get('st') || '').trim();
   if (shortTok) {
@@ -5941,6 +6086,16 @@ function handleHttpRequest(req, res) {
   if (reqUrl.pathname.startsWith('/api/admin/')) {
     handleAdminApi(req, res, reqUrl).catch((err) => {
       log('ERROR', `管理接口未捕获异常: ${err.message}`);
+      if (!res.headersSent) {
+        sendJsonResponse(res, 500, { ok: false, error: '服务器内部错误' });
+      }
+    });
+    return;
+  }
+
+  if (reqUrl.pathname.startsWith('/api/frontdesk/')) {
+    handleFrontdeskApi(req, res, reqUrl).catch((err) => {
+      log('ERROR', `前台接口未捕获异常: ${err.message}`);
       if (!res.headersSent) {
         sendJsonResponse(res, 500, { ok: false, error: '服务器内部错误' });
       }
