@@ -2,22 +2,31 @@
 
 一套**零外部依赖、零侵入部署**的跨店异业合作点单中转与月度对账系统，帮助所有**有稳定停留客流的线下场所**无缝对接周边合作商户，**不经第三方外卖大平台、免高额抽佣、按月精准抽成结算**。
 
-> - **在线交互演示（免部署、免登录，一屏四端实时联动）**：**[点击立即体验在线沙盒](https://eddydena.github.io/CrossStoreRelay/)**
+> - **在线全栈演示（免部署、真实落库，五端独立入口）**：**[https://cross-store-relay.ai.studio/](https://cross-store-relay.ai.studio/)**（托管于 Google AI Studio，附带 `docs/` 纯前端离线沙盒）
 > - 服务端：**Node.js 零外部 npm 依赖**（手写完整 RFC 6455 WebSocket 协议 + 原生 OpenXML 多工作表 `.xlsx` 报表引擎）
 > - 桌面端：**C# / .NET Framework 4.7.2 零 NuGet 依赖**，编译为 32 位 x86 绿色单文件，原生兼容 **Windows 7 SP1 ~ Windows 11**
 > - 网页端：开箱即用 **老板总控后台 (`/admin`)** + **前台手工点单台 (`/desk`)** + **合作商户接单与对账控制台 (`/merchant`)** + **顾客扫码菜单 (`/menu`)**
 
 ---
 
-## 在线交互演示（GitHub Pages 纯前端沙盒）
+## 在线交互演示
 
-无需部署服务器，直接打开 **[https://eddydena.github.io/CrossStoreRelay/](https://eddydena.github.io/CrossStoreRelay/)** 即可在一屏内体验完整四端闭环（纯前端模拟，支持多标签页 `BroadcastChannel` 实时同步，数据保存在浏览器本地，随时可点「重置数据」恢复）：
+### 1. 在线全栈演示（推荐 · Google AI Studio 真实数据库版）
 
-- **左栏（顾客扫码 `/menu` + 前台点单 `/desk`）**：扫码提交预点单、前台收款放行、带价格快捷点单、一键模拟跨店合单拆单、取消订单（含已接单 5 分钟内控取消窗拦截）、待退款核销闭环；
-- **中栏（合作商户 `/merchant`）**：实时合成提示音与中文 TTS 语音播报、接单/拒单、出餐自提通知、定时/手动暂停接单、58mm/80mm 热敏小票预览；
-- **右栏（老板总控 `/admin`）**：百分比 / 每单固定 / 供货底价差额三模式抽成实时重算、菜品一键上下架联动拦截、月度结清封账标记、模拟 AI 菜单解析冲突预警、导出 CSV 对账单以及实时协议事件流。
+无需部署服务器，直接打开 **[https://cross-store-relay.ai.studio/](https://cross-store-relay.ai.studio/)** 即可体验完整五端闭环（基于 Cloud Run + Cloud Firestore 真实持久化存储，刷新页面数据不丢失；若长时间无人访问，首次打开可能需要数秒冷启动）：
 
-> **维护者提示**：若 GitHub 仓库尚未开启 Pages，只需前往仓库 `Settings → Pages → Build and deployment`，将 `Source` 选为 `Deploy from a branch`，分支选 `main`、目录选 `/docs` 保存即可自动发布。
+- **演示总览入口**：`https://cross-store-relay.ai.studio/`
+- **顾客扫码点单（`/menu`）**：`https://cross-store-relay.ai.studio/menu`
+- **前台点单与放行（`/desk`）**：`https://cross-store-relay.ai.studio/desk`
+- **员工送餐看板（`/staff`）**：`https://cross-store-relay.ai.studio/staff`
+- **合作商户接单与对账（`/merchant`）**：`https://cross-store-relay.ai.studio/merchant`
+- **老板总控后台（`/admin`）**：`https://cross-store-relay.ai.studio/admin`
+
+### 2. 备用：一屏四端纯前端沙盒（`docs/index.html`）
+
+本仓库同时在 `docs/` 目录内置了一套零外部依赖的纯前端一屏四端沙盒（支持多标签页 `BroadcastChannel` 联动、语音播报、小票预览、三模式抽成重算与导出 CSV 对账单，数据存于浏览器本地，可随时「重置数据」）：
+- 本地克隆后可直接浏览器打开 `docs/index.html` 离线体验；
+- 也可在仓库 `Settings → Pages → Build and deployment` 将 `Source` 选为 `Deploy from a branch`（分支 `main`、目录 `/docs`）启用 GitHub Pages 访问：`https://eddydena.github.io/CrossStoreRelay/`。
 
 ---
 
