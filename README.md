@@ -2,9 +2,22 @@
 
 一套**零外部依赖、零侵入部署**的跨店异业合作点单中转与月度对账系统，帮助所有**有稳定停留客流的线下场所**无缝对接周边合作商户，**不经第三方外卖大平台、免高额抽佣、按月精准抽成结算**。
 
+> - **在线交互演示（免部署、免登录，一屏四端实时联动）**：**[点击立即体验在线沙盒](https://eddydena.github.io/CrossStoreRelay/)**
 > - 服务端：**Node.js 零外部 npm 依赖**（手写完整 RFC 6455 WebSocket 协议 + 原生 OpenXML 多工作表 `.xlsx` 报表引擎）
 > - 桌面端：**C# / .NET Framework 4.7.2 零 NuGet 依赖**，编译为 32 位 x86 绿色单文件，原生兼容 **Windows 7 SP1 ~ Windows 11**
-> - 网页端：开箱即用 **老板总控后台 (`/admin`)** + **前台手工点单台 (`/desk`)** + **合作商户接单与对账控制台 (`/merchant`)**
+> - 网页端：开箱即用 **老板总控后台 (`/admin`)** + **前台手工点单台 (`/desk`)** + **合作商户接单与对账控制台 (`/merchant`)** + **顾客扫码菜单 (`/menu`)**
+
+---
+
+## 在线交互演示（GitHub Pages 纯前端沙盒）
+
+无需部署服务器，直接打开 **[https://eddydena.github.io/CrossStoreRelay/](https://eddydena.github.io/CrossStoreRelay/)** 即可在一屏内体验完整四端闭环（纯前端模拟，支持多标签页 `BroadcastChannel` 实时同步，数据保存在浏览器本地，随时可点「重置数据」恢复）：
+
+- **左栏（顾客扫码 `/menu` + 前台点单 `/desk`）**：扫码提交预点单、前台收款放行、带价格快捷点单、一键模拟跨店合单拆单、取消订单（含已接单 5 分钟内控取消窗拦截）、待退款核销闭环；
+- **中栏（合作商户 `/merchant`）**：实时合成提示音与中文 TTS 语音播报、接单/拒单、出餐自提通知、定时/手动暂停接单、58mm/80mm 热敏小票预览；
+- **右栏（老板总控 `/admin`）**：百分比 / 每单固定 / 供货底价差额三模式抽成实时重算、菜品一键上下架联动拦截、月度结清封账标记、模拟 AI 菜单解析冲突预警、导出 CSV 对账单以及实时协议事件流。
+
+> **维护者提示**：若 GitHub 仓库尚未开启 Pages，只需前往仓库 `Settings → Pages → Build and deployment`，将 `Source` 选为 `Deploy from a branch`，分支选 `main`、目录选 `/docs` 保存即可自动发布。
 
 ---
 
@@ -95,6 +108,10 @@ CrossStoreRelay/
 │   ├── install-systemd.sh          # Ubuntu/Debian 一键部署 systemd + 定时备份
 │   └── backup_data.sh              # 每日自动打包备份 data/ 并清理 30 天前归档
 ├── docs/
+│   ├── .nojekyll                   # GitHub Pages 静态托管标记
+│   ├── index.html                  # 在线交互演示入口（一屏四端实时联动沙盒）
+│   ├── demo.css                    # 演示站样式表（零外部依赖）
+│   ├── demo-engine.js              # 纯前端沙盒状态机与三模式结算引擎
 │   └── protocol.md                 # WebSocket JSON 通信协议规范
 ├── LICENSE                         # MIT License
 └── README.md

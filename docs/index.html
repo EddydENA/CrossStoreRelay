@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrossStoreRelay 在线交互演示 — 一屏四端联动沙盒</title>
+  <link rel="stylesheet" href="./demo.css" />
+</head>
+<body>
+  <!-- 顶部全局控制栏 -->
+  <header class="topbar">
+    <div class="brand-group">
+      <h1 class="brand-title"><span class="brand-dot"></span>CrossStoreRelay 在线演示</h1>
+      <span class="sandbox-pill">免登录 · 纯前端沙盒 · 零服务端依赖</span>
+    </div>
+
+    <div class="view-switcher" id="viewSwitcher">
+      <button type="button" class="view-btn active" data-view="split">三端同屏</button>
+      <button type="button" class="view-btn" data-view="menu">顾客扫码</button>
+      <button type="button" class="view-btn" data-view="desk">前台点单</button>
+      <button type="button" class="view-btn" data-view="merchant">商户接单</button>
+      <button type="button" class="view-btn" data-view="admin">老板总控</button>
+    </div>
+
+    <div class="top-actions">
+      <button type="button" class="top-btn accent" id="btnSimSplit">一键模拟合单</button>
+      <button type="button" class="top-btn on" id="btnToggleSound">提示音: 开</button>
+      <a class="top-btn" href="./index.html" target="_blank" title="再开一个标签页测试跨标签页实时联动">新标签联调</a>
+      <button type="button" class="top-btn" id="btnResetDemo">重置数据</button>
+      <a class="top-btn" href="https://github.com/EddydENA/CrossStoreRelay" target="_blank" rel="noopener">GitHub 源码</a>
+    </div>
+  </header>
+
+  <!-- 紧凑引导栏 -->
+  <div class="guide-bar" id="guideBar">
+    <div class="guide-steps">
+      <span class="guide-chip"><span class="guide-num">1</span>左栏点单或确认扫码预点单</span>
+      <span class="guide-chip"><span class="guide-num">2</span>中栏商户接单、打小票、标记已出餐或暂停接单</span>
+      <span class="guide-chip"><span class="guide-num">3</span>右栏改抽成、下架菜品、标记结清或看协议流</span>
+      <span class="guide-chip"><span class="guide-num">4</span>点「新标签联调」体验多窗口实时同步</span>
+    </div>
+    <button type="button" class="guide-close" id="btnCloseGuide" title="收起提示">×</button>
+  </div>
+
+  <!-- 主三栏分屏工作区 -->
+  <main class="workspace" id="workspace">
+    <!-- 左栏：前台点单台 + 顾客扫码菜单 -->
+    <section class="pane" id="paneDesk">
+      <div class="pane-head desk-head">
+        <div>
+          <div class="pane-title">前台点单 &amp; 顾客扫码</div>
+          <div class="pane-sub">对应真实系统 /desk 与 /menu</div>
+        </div>
+        <span class="badge b-Dark">星云台球吧台</span>
+      </div>
+      <div class="sub-tabs desk-tabs">
+        <button type="button" class="sub-tab active" data-left-tab="desk">前台手工点单台</button>
+        <button type="button" class="sub-tab menu-tab" data-left-tab="menu">顾客桌贴扫码菜单</button>
+      </div>
+
+      <!-- 子页：前台手工点单台 -->
+      <div class="pane-body" id="leftDeskView">
+        <div id="deskPreorderWrap" class="card-warn" style="display:none;">
+          <div class="sec-title" style="color:#9a3412;">
+            <span>顾客扫码待收款预点单</span>
+            <span class="badge b-Warn" id="deskPreorderCount">0</span>
+          </div>
+          <div id="deskPreorderList"></div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>快速录单</span><span style="font-size:11px;color:#64748b;font-weight:400;">点击菜品自动带出单价</span></div>
+          <div class="grid-2" style="margin-bottom:6px;">
+            <select class="select w-full" id="deskMerchantSel"></select>
+            <input class="input w-full" id="deskSeatInp" value="A08" placeholder="机位 / 桌号 / 房号" />
+          </div>
+          <div id="deskPauseWarn" style="display:none;color:#991b1b;background:#fee2e2;border:1px solid #fca5a5;padding:5px 8px;border-radius:6px;font-size:11.5px;margin-bottom:6px;font-weight:600;"></div>
+          <div class="chips" id="deskQuickChips" style="margin-bottom:7px;"></div>
+          <div class="row" style="margin-bottom:6px;">
+            <input class="input" id="deskItemName" placeholder="菜品名" style="flex:1.4;" />
+            <input class="input" id="deskFlavor" placeholder="口味(可选)" style="flex:1;" />
+            <input class="input" id="deskQty" type="number" min="1" max="99" value="1" style="width:52px;" />
+            <input class="input" id="deskPrice" type="number" min="0" step="0.5" placeholder="元" style="width:66px;" />
+            <button type="button" class="btn btn-sm" id="btnDeskAdd">加入</button>
+          </div>
+          <div id="deskCartList" class="card-soft" style="margin-bottom:6px;padding:6px 8px;"></div>
+          <div class="row">
+            <input class="input" id="deskRemark" placeholder="备注（如：少辣、去冰、送桌边）" style="flex:1;" />
+            <button type="button" class="btn btn-green" id="btnDeskSubmit">确认收款并发送 ¥0.00</button>
+          </div>
+        </div>
+
+        <div class="sec-title">
+          <span>前台实时订单状态</span>
+          <span style="font-size:11px;color:#64748b;font-weight:400;">已接单超 5 分钟受防舞弊锁保护</span>
+        </div>
+        <div id="deskOrderList"></div>
+      </div>
+
+      <!-- 子页：顾客桌贴扫码菜单模拟器 -->
+      <div class="pane-body" id="leftMenuView" style="display:none;">
+        <div class="phone-frame">
+          <div class="phone-header">
+            <span>扫码自助点单</span>
+            <span class="badge b-Dark" id="menuSeatPill">桌号：8号桌</span>
+          </div>
+          <div class="phone-body">
+            <div id="menuStatusCard" style="display:none;">
+              <div class="card" style="margin-bottom:8px;">
+                <div class="sec-title" style="margin-bottom:4px;">
+                  <span id="menuStHeadline">等待吧台确认收款</span>
+                  <span style="font-size:10.5px;color:#64748b;font-weight:400;" id="menuStSn"></span>
+                </div>
+                <div class="progress-steps" id="menuStSteps"></div>
+                <div id="menuStDetail" style="font-size:12px;color:#334155;line-height:1.6;"></div>
+                <button type="button" class="btn btn-outline w-full" style="margin-top:8px;" id="btnMenuNewOrder">继续点单 / 新建订单</button>
+              </div>
+            </div>
+
+            <div id="menuOrderView">
+              <div style="margin-bottom:8px;">
+                <input class="input w-full" id="menuSeatInp" value="8号桌" placeholder="填写桌号 / 机位号 / 包间号" />
+              </div>
+              <div class="chips" id="menuMerchantTabs" style="margin-bottom:8px;"></div>
+              <div id="menuDishList" class="card" style="padding:6px 10px;margin-bottom:8px;"></div>
+              <input class="input w-full" id="menuRemarkInp" placeholder="口味/备注（如：少冰、不要香菜）" style="margin-bottom:8px;" />
+              <div class="row" style="justify-content:space-between;background:#0f172a;color:#fff;padding:8px 10px;border-radius:8px;">
+                <span style="font-weight:700;color:#fde047;">¥<span id="menuCartTotal">0.00</span> <small style="color:#cbd5e1;font-weight:400;" id="menuCartQty">0 件</small></span>
+                <button type="button" class="btn btn-green" id="btnMenuSubmit" disabled>提交订单给前台</button>
+              </div>
+              <div style="font-size:11px;color:#64748b;margin-top:6px;text-align:center;">
+                提交后不会直接推后厨，需前台收款确认放行（防逃单/恶搞单）
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 中栏：合作商户接单台 -->
+    <section class="pane" id="paneMerchant">
+      <div class="pane-head merchant-head">
+        <div>
+          <div class="pane-title">合作商户接单台</div>
+          <div class="pane-sub">对应真实系统 /merchant</div>
+        </div>
+        <div class="row">
+          <span class="badge b-Dark" id="mchDeliveryBadge">商户配送</span>
+          <span class="badge b-Online" id="mchPauseBadge">正常接单中</span>
+        </div>
+      </div>
+
+      <div class="toolbar-strip">
+        <select class="select" id="mchStoreSel" style="font-weight:600;max-width:190px;"></select>
+        <button type="button" class="btn btn-sm btn-red" id="btnMchPause">暂停接单</button>
+        <button type="button" class="btn btn-sm btn-orange" id="btnMchTestAudio">测试响铃</button>
+        <label><input type="checkbox" id="chkMchTts" /> 语音播报</label>
+        <label><input type="checkbox" id="chkMchAutoAccept" /> 自动接单(3s)</label>
+        <label><input type="checkbox" id="chkMchReady" checked /> 显示已出餐</label>
+      </div>
+
+      <div class="cancel-banner" id="mchCancelBanner">
+        <span id="mchCancelText"></span>
+        <button type="button" class="btn btn-sm btn-outline" id="btnCloseMchBanner">知道了</button>
+      </div>
+
+      <div class="pane-body" id="mchOrderList"></div>
+    </section>
+
+    <!-- 右栏：老板总控后台 -->
+    <section class="pane" id="paneAdmin">
+      <div class="pane-head admin-head">
+        <div>
+          <div class="pane-title">老板总控后台</div>
+          <div class="pane-sub">对应真实系统 /admin · 三模式抽成结算</div>
+        </div>
+        <span class="badge b-Dark" id="admMonthBadge">本月账期</span>
+      </div>
+      <div class="sub-tabs admin-tabs">
+        <button type="button" class="sub-tab active" data-adm-tab="overview">运行总览</button>
+        <button type="button" class="sub-tab" data-adm-tab="rules">商户与菜品上下架</button>
+        <button type="button" class="sub-tab" data-adm-tab="settle">月度对账与结算</button>
+        <button type="button" class="sub-tab" data-adm-tab="proto">协议事件流</button>
+      </div>
+
+      <!-- 总览 -->
+      <div class="pane-body" id="admOverviewView">
+        <div class="grid-4" style="margin-bottom:10px;">
+          <div class="kpi"><div class="kpi-label">本月总单量</div><div class="kpi-val" id="kpiTotal">0</div></div>
+          <div class="kpi green"><div class="kpi-label">已接单成交(元)</div><div class="kpi-val" id="kpiGross" style="color:#15803d;">0.00</div></div>
+          <div class="kpi yellow"><div class="kpi-label">待接单</div><div class="kpi-val" id="kpiPending">0</div></div>
+          <div class="kpi red"><div class="kpi-label">拒单 / 取消</div><div class="kpi-val" id="kpiBad">0</div></div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>本月分商户实结概览</span><span style="font-size:11px;color:#64748b;font-weight:400;">覆盖三种抽成模式</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>商户</th><th>接单</th><th>成交额</th><th>抽成模式</th><th>抽成</th><th>实结</th></tr>
+              </thead>
+              <tbody id="ovMerchantBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>模拟在线设备</span><span class="badge b-Online">全部在线</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>终端</th><th>角色</th><th>门店 / 商户 ID</th><th>通道</th></tr></thead>
+              <tbody id="ovOnlineBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 商户规则与菜品上下架 -->
+      <div class="pane-body" id="admRulesView" style="display:none;">
+        <div class="card" style="background:#f5f3ff;border-color:#ddd6fe;">
+          <div class="sec-title" style="color:#5b21b6;">
+            <span>AI 智能建店体验（本地规则引擎模拟）</span>
+            <button type="button" class="btn btn-sm btn-purple" id="btnAiFillSample">填入示例菜单</button>
+          </div>
+          <textarea class="textarea w-full" id="aiMenuInput" rows="2" placeholder="示例格式：秘制炸串铺：招牌烤鸡翅 16元、炭烤生蚝 28元、招牌鸡排饭 22元"></textarea>
+          <div class="row" style="margin-top:6px;">
+            <button type="button" class="btn btn-sm btn-purple" id="btnAiParse">解析菜品与冲突预警</button>
+            <span style="font-size:11px;color:#6d28d9;">演示环境不调用外部 API，离线模拟提取与跨商户冲突检测</span>
+          </div>
+          <div id="aiDraftResult"></div>
+        </div>
+
+        <div id="admRulesList"></div>
+      </div>
+
+      <!-- 月度对账与结算 -->
+      <div class="pane-body" id="admSettleView" style="display:none;">
+        <div class="card-soft">
+          <div class="row" style="margin-bottom:6px;">
+            <select class="select" id="fltMerchant"></select>
+            <select class="select" id="fltStatus">
+              <option value="">全部状态</option>
+              <option value="Accepted">已接单</option>
+              <option value="Pending">待接单</option>
+              <option value="Rejected">已拒单</option>
+              <option value="Cancelled">已取消</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-green" id="btnExportCsv">导出 CSV 对账单</button>
+          </div>
+          <div class="row">
+            <span style="font-size:11.5px;font-weight:700;color:#1e40af;">试算抽成：</span>
+            <select class="select" id="fltCommType">
+              <option value="">按各单冻结快照</option>
+              <option value="percent">统一百分比 (%)</option>
+              <option value="per_order">统一每单固定(元)</option>
+            </select>
+            <input class="input" type="number" id="fltCommVal" step="0.5" min="0" placeholder="数值" style="width:72px;" disabled />
+            <span style="font-size:11px;color:#64748b;" id="stlNoteHint">修改商户规则不追溯历史快照</span>
+          </div>
+        </div>
+
+        <div class="grid-4" style="margin-bottom:10px;">
+          <div class="kpi"><div class="kpi-label">成交总额</div><div class="kpi-val" id="stlGross">0.00</div></div>
+          <div class="kpi yellow"><div class="kpi-label">已接单</div><div class="kpi-val" id="stlCount">0</div></div>
+          <div class="kpi red"><div class="kpi-label">平台抽成</div><div class="kpi-val" id="stlComm" style="color:#dc2626;">0.00</div></div>
+          <div class="kpi green"><div class="kpi-label">应结实付</div><div class="kpi-val" id="stlNet" style="color:#15803d;">0.00</div></div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>分商户月结核算与封账</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>合作商户</th><th>单数</th><th>成交额</th><th>抽成标准</th><th>抽成</th><th>实结</th><th>结清状态</th></tr>
+              </thead>
+              <tbody id="stlMerchantBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>热销菜品销量 Top 6（仅统计已接单）</span></div>
+          <div class="chips" id="stlDishChips"></div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>订单对账明细</span><span style="font-size:11px;color:#64748b;font-weight:400;">老板可执行「冲正取消」</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>时间</th><th>机位/商户</th><th>菜品</th><th>金额</th><th>状态/退款</th><th>操作</th></tr>
+              </thead>
+              <tbody id="stlOrdersBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 实时协议事件流 -->
+      <div class="pane-body" id="admProtoView" style="display:none;">
+        <div class="card-soft" style="font-size:11.5px;color:#334155;">
+          这里实时记录了模拟 WebSocket 通信信封，完整协议字段参见 <a href="https://github.com/EddydENA/CrossStoreRelay/blob/main/docs/protocol.md" target="_blank" rel="noopener">docs/protocol.md</a>。
+        </div>
+        <div id="protoLogList"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 仿真热敏小票预览弹窗 -->
+  <div class="modal-mask" id="receiptModal">
+    <div class="modal-box" style="max-width:380px;">
+      <div class="sec-title no-print">
+        <span>热敏小票预览</span>
+        <div class="row">
+          <button type="button" class="btn btn-sm btn-outline" id="btnPaper58">58mm</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btnPaper80">80mm</button>
+        </div>
+      </div>
+      <div class="receipt-paper w58" id="receiptPaper"></div>
+      <div class="row no-print" style="justify-content:flex-end;margin-top:10px;">
+        <button type="button" class="btn btn-gray" id="btnReceiptClose">关闭</button>
+        <button type="button" class="btn btn-teal" id="btnReceiptPrint">调用打印</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 拒单 / 取消 / 暂停接单通用弹窗 -->
+  <div class="modal-mask" id="actionModal">
+    <div class="modal-box">
+      <h3 style="margin:0 0 8px;font-size:15px;" id="actModalTitle">确认操作</h3>
+      <div id="actModalDesc" style="font-size:12px;color:#334155;margin-bottom:10px;"></div>
+      <div id="actPauseExtra" style="display:none;margin-bottom:10px;">
+        <div class="row" style="margin-bottom:6px;">
+          <label><input type="radio" name="pMode" id="pModeTimed" checked /> 定时暂停：</label>
+          <input class="input" type="number" id="pMinutes" value="30" min="1" max="1440" style="width:68px;" />
+          <span>分钟（到期自动恢复）</span>
+        </div>
+        <label><input type="radio" name="pMode" id="pModeManual" /> 手动停止接单（直到点击恢复）</label>
+      </div>
+      <div style="margin-bottom:10px;">
+        <select class="select w-full" id="actReasonSel" style="margin-bottom:6px;"></select>
+        <input class="input w-full" id="actReasonCustom" placeholder="自定义原因..." style="display:none;" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-gray" id="btnActCancel">取消</button>
+        <button type="button" class="btn btn-red" id="btnActConfirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知栈 -->
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script src="./demo-engine.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var Engine = window.DemoEngine;
+      var sandbox = Engine.createSandbox();
+
+      var currentView = 'split';
+      var currentLeftTab = 'desk';
+      var currentAdmTab = 'overview';
+      var activeMchStoreId = 'crispy_box';
+      var activeMenuStoreId = 'tea_house';
+      var deskCart = [];
+      var menuCart = {}; // "storeId|dishName" -> { name, price_fen, amount }
+      var trackingPreorderSn = '';
+      var soundEnabled = true;
+      var sharedAudioCtx = null;
+      var autoAcceptTimers = {};
+      var currentReceiptOrder = null;
+      var currentReceiptWidth = 58;
+      var lastAiDraft = null;
+      var pendingActionCallback = null;
+
+      function esc(s) {
+        return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+      }
+
+      function yuan(fen) {
+        return (Math.round(Number(fen || 0)) / 100).toFixed(2);
+      }
+
+      function toast(msg, kind) {
+        var wrap = document.getElementById('toastWrap');
+        var el = document.createElement('div');
+        el.className = 'toast ' + (kind || '');
+        el.textContent = msg;
+        wrap.appendChild(el);
+        setTimeout(function () {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 3200);
+      }
+
+      /** 复用单例 AudioContext 合成清脆提示音，零外部音频资源依赖 */
+      function playTone(freqs, durSec) {
+        if (!soundEnabled) return;
+        try {
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+            sharedAudioCtx = new Ctx();
+          }
+          if (sharedAudioCtx.state === 'suspended' && sharedAudioCtx.resume) {
+            sharedAudioCtx.resume().catch(function () {});
+          }
+          var t = sharedAudioCtx.currentTime;
+          freqs.forEach(function (f, idx) {
+            var osc = sharedAudioCtx.createOscillator();
+            var gain = sharedAudioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = f;
+            osc.connect(gain);
+            gain.connect(sharedAudioCtx.destination);
+            var start = t + idx * (durSec + 0.04);
+            gain.gain.setValueAtTime(0.001, start);
+            gain.gain.linearRampToValueAtTime(0.16, start + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + durSec);
+            osc.start(start);
+            osc.stop(start + durSec + 0.01);
+          });
+        } catch (e) {}
+      }
+
+      function speakTts(text) {
+        if (!document.getElementById('chkMchTts').checked) return;
+        try {
+          if (!('speechSynthesis' in window) || !window.SpeechSynthesisUtterance) return;
+          var u = new SpeechSynthesisUtterance(String(text || ''));
+          u.lang = 'zh-CN';
+          u.rate = 1.05;
+          window.speechSynthesis.speak(u);
+        } catch (e) {}
+      }
+
+      function statusText(st) {
+        return { Pending: '待接单', Accepted: '已接单', Rejected: '已拒单', Cancelled: '已取消' }[st] || st;
+      }
+
+      function findMerchant(sid) {
+        return sandbox.getState().merchants.find(function (m) { return m.TargetStoreId === sid; }) || null;
+      }
+
+      /** 通用弹窗辅助 */
+      function openActionModal(opts) {
+        document.getElementById('actModalTitle').textContent = opts.title || '确认操作';
+        document.getElementById('actModalDesc').innerHTML = opts.descHtml || '';
+        document.getElementById('actPauseExtra').style.display = opts.isPause ? 'block' : 'none';
+        var sel = document.getElementById('actReasonSel');
+        var custom = document.getElementById('actReasonCustom');
+        var reasons = opts.reasons || ['默认原因'];
+        sel.innerHTML = reasons.map(function (r) { return '<option value="' + esc(r) + '">' + esc(r) + '</option>'; }).join('') +
+          '<option value="__custom__">自定义原因...</option>';
+        custom.value = '';
+        custom.style.display = 'none';
+        if (opts.isPause) {
+          document.getElementById('pModeTimed').checked = true;
+          document.getElementById('pMinutes').value = '30';
+        }
+        pendingActionCallback = opts.onConfirm;
+        document.getElementById('actionModal').classList.add('show');
+      }
+
+      document.getElementById('actReasonSel').onchange = function () {
+        document.getElementById('actReasonCustom').style.display = this.value === '__custom__' ? 'block' : 'none';
+      };
+      document.getElementById('btnActCancel').onclick = function () {
+        document.getElementById('actionModal').classList.remove('show');
+        pendingActionCallback = null;
+      };
+      document.getElementById('btnActConfirm').onclick = function () {
+        var selVal = document.getElementById('actReasonSel').value;
+        var reason = selVal === '__custom__' ? document.getElementById('actReasonCustom').value.trim() : selVal;
+        if (!reason) { toast('请填写原因', 'warn'); return; }
+        var cb = pendingActionCallback;
+        var isTimed = document.getElementById('pModeTimed').checked;
+        var mins = parseInt(document.getElementById('pMinutes').value, 10) || 30;
+        document.getElementById('actionModal').classList.remove('show');
+        pendingActionCallback = null;
+        if (cb) cb(reason, isTimed ? 'timed' : 'manual', mins);
+      };
+
+      /** 仿真热敏小票弹窗 */
+      function openReceipt(order) {
+        currentReceiptOrder = order;
+        renderReceiptPaper();
+        document.getElementById('receiptModal').classList.add('show');
+      }
+
+      function renderReceiptPaper() {
+        var o = currentReceiptOrder;
+        if (!o) return;
+        var m = findMerchant(o.target_store_id);
+        var paper = document.getElementById('receiptPaper');
+        paper.className = 'receipt-paper ' + (currentReceiptWidth === 80 ? 'w80' : 'w58');
+        var itemsHtml = (o.items || []).map(function (it) {
+          var name = String(it.name || '');
+          var flavor = '';
+          var s = name.indexOf('['), e = name.indexOf(']');
+          if (s >= 0 && e > s) { flavor = name.slice(s + 1, e).trim(); name = name.slice(0, s).trim(); }
+          return '<div style="font-weight:700;">' + esc(name) + ' x' + it.amount + ' ¥' + yuan(it.unit_price_fen * it.amount) + '</div>' +
+            (flavor ? '<div class="receipt-flavor">★ ' + esc(flavor) + '</div>' : '');
+        }).join('');
+        paper.innerHTML =
+          '<div style="text-align:center;font-weight:800;font-size:13.5px;">跨店专送 · ' + esc(o.merchant_name) + '</div>' +
+          '<div class="receipt-sep"></div>' +
+          '<div class="receipt-seat">机位：' + esc(o.computer_name) + '</div>' +
+          '<div>配送：' + esc(m ? m.DeliveryMethod : '商户配送') + '</div>' +
+          '<div><b>预计出餐：约 ' + esc(o.estimated_prep_minutes || 15) + ' 分钟</b></div>' +
+          '<div>单号：' + esc(o.order_sn) + '</div>' +
+          '<div>时间：' + esc(Engine.beijingParts(o.created_at).dateTimeStr) + '</div>' +
+          '<div class="receipt-sep"></div>' +
+          itemsHtml +
+          '<div class="receipt-sep"></div>' +
+          '<div style="font-size:14px;font-weight:800;">合计：¥' + yuan(o.total_amount_fen) + '</div>' +
+          (o.remark ? '<div><b>备注：' + esc(o.remark) + '</b></div>' : '') +
+          '<div class="receipt-sep"></div>' +
+          '<div style="text-align:center;font-size:10.5px;">请核对机位与口味后出餐（演示小票）</div>';
+      }
+
+      document.getElementById('btnPaper58').onclick = function () { currentReceiptWidth = 58; renderReceiptPaper(); };
+      document.getElementById('btnPaper80').onclick = function () { currentReceiptWidth = 80; renderReceiptPaper(); };
+      document.getElementById('btnReceiptClose').onclick = function () { document.getElementById('receiptModal').classList.remove('show'); };
+      document.getElementById('btnReceiptPrint').onclick = function () { window.print(); };
+
+      /** 视图切换 */
+      function applyViewLayout() {
+        var ws = document.getElementById('workspace');
+        var pDesk = document.getElementById('paneDesk');
+        var pMch = document.getElementById('paneMerchant');
+        var pAdm = document.getElementById('paneAdmin');
+        var isNarrow = window.innerWidth <= 1220;
+
+        document.querySelectorAll('.view-btn').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-view') === currentView);
+        });
+
+        if (currentView === 'split' && !isNarrow) {
+          ws.classList.remove('single-mode');
+          pDesk.classList.remove('hidden');
+          pMch.classList.remove('hidden');
+          pAdm.classList.remove('hidden');
+        } else {
+          ws.classList.add('single-mode');
+          var target = currentView === 'split' ? 'desk' : currentView;
+          pDesk.classList.toggle('hidden', target !== 'desk' && target !== 'menu');
+          pMch.classList.toggle('hidden', target !== 'merchant');
+          pAdm.classList.toggle('hidden', target !== 'admin');
+          if (target === 'menu') switchLeftTab('menu');
+          if (target === 'desk') switchLeftTab('desk');
+        }
+      }
+
+      function switchLeftTab(tab) {
+        currentLeftTab = tab;
+        document.querySelectorAll('[data-left-tab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-left-tab') === tab);
+        });
+        document.getElementById('leftDeskView').style.display = tab === 'desk' ? 'block' : 'none';
+        document.getElementById('leftMenuView').style.display = tab === 'menu' ? 'block' : 'none';
+      }
+
+      function switchAdmTab(tab) {
+        currentAdmTab = tab;
+        document.querySelectorAll('[data-adm-tab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-adm-tab') === tab);
+        });
+        document.getElementById('admOverviewView').style.display = tab === 'overview' ? 'block' : 'none';
+        document.getElementById('admRulesView').style.display = tab === 'rules' ? 'block' : 'none';
+        document.getElementById('admSettleView').style.display = tab === 'settle' ? 'block' : 'none';
+        document.getElementById('admProtoView').style.display = tab === 'proto' ? 'block' : 'none';
+      }
+
+      document.getElementById('viewSwitcher').addEventListener('click', function (e) {
+        var btn = e.target.closest('.view-btn');
+        if (!btn) return;
+        currentView = btn.getAttribute('data-view');
+        applyViewLayout();
+      });
+      document.querySelectorAll('[data-left-tab]').forEach(function (b) {
+        b.onclick = function () { switchLeftTab(this.getAttribute('data-left-tab')); };
+      });
+      document.querySelectorAll('[data-adm-tab]').forEach(function (b) {
+        b.onclick = function () { switchAdmTab(this.getAttribute('data-adm-tab')); };
+      });
+      window.addEventListener('resize', applyViewLayout);
+
+      document.getElementById('btnCloseGuide').onclick = function () {
+        document.getElementById('guideBar').classList.add('hidden');
+        document.getElementById('workspace').classList.add('no-guide');
+      };
+
+      document.getElementById('btnToggleSound').onclick = function () {
+        soundEnabled = !soundEnabled;
+        this.textContent = '提示音: ' + (soundEnabled ? '开' : '关');
+        this.classList.toggle('on', soundEnabled);
+        if (soundEnabled) playTone([660, 880], 0.1);
+      };
+
+      document.getElementById('btnResetDemo').onclick = function () {
+        if (!confirm('确定清空当前操作并恢复初始演示数据？')) return;
+        Object.keys(autoAcceptTimers).forEach(function (k) { clearTimeout(autoAcceptTimers[k]); });
+        autoAcceptTimers = {};
+        deskCart = [];
+        menuCart = {};
+        trackingPreorderSn = '';
+        lastAiDraft = null;
+        document.getElementById('aiDraftResult').innerHTML = '';
+        document.getElementById('mchCancelBanner').classList.remove('show');
+        sandbox.resetState();
+        toast('已恢复初始脱敏演示数据', 'ok');
+      };
+
+      document.getElementById('btnSimSplit').onclick = function () {
+        var res = sandbox.simulateSplitOrder();
+        if (res.ok) {
+          toast('已模拟 ' + res.seat + ' 跨店合单，自动拆分为 2 笔子单推给茶饮店与简餐店！', 'ok');
+          playTone([660, 880, 1100], 0.12);
+        }
+      };
+
+      /** 渲染左栏：前台点单台 */
+      function renderDesk() {
+        var st = sandbox.getState();
+        // 扫码预点单队列
+        var waiting = st.preorders.filter(function (p) { return p.status === 'AwaitingPay'; });
+        var wrap = document.getElementById('deskPreorderWrap');
+        if (waiting.length === 0) {
+          wrap.style.display = 'none';
+        } else {
+          wrap.style.display = 'block';
+          document.getElementById('deskPreorderCount').textContent = waiting.length;
+          document.getElementById('deskPreorderList').innerHTML = waiting.map(function (po) {
+            var itemsStr = po.items.map(function (it) { return esc(it.name) + '×' + it.amount; }).join('、');
+            return '<div class="card" style="padding:7px 9px;margin-bottom:6px;border-color:#fed7aa;">' +
+              '<div class="row" style="justify-content:space-between;">' +
+              '<span><span class="seat-badge">' + esc(po.computer_name) + '</span> <b>' + esc(po.merchant_name) + '</b> · <b style="color:#c2410c;">¥' + yuan(po.total_amount_fen) + '</b></span>' +
+              '<span class="row" style="gap:4px;">' +
+              '<button type="button" class="btn btn-sm btn-green" data-po-confirm="' + esc(po.preorder_id) + '">已收款·推后厨</button>' +
+              '<button type="button" class="btn btn-sm btn-gray" data-po-dismiss="' + esc(po.preorder_id) + '">作废</button>' +
+              '</span></div>' +
+              '<div style="font-size:11.5px;color:#334155;margin-top:3px;">' + itemsStr + (po.remark ? ' ｜ 备注：' + esc(po.remark) : '') + '</div></div>';
+          }).join('');
+        }
+
+        // 商户下拉框
+        var sel = document.getElementById('deskMerchantSel');
+        var curSid = sel.value;
+        sel.innerHTML = st.merchants.map(function (m) {
+          var ps = Engine.getMerchantPauseState(m);
+          return '<option value="' + esc(m.TargetStoreId) + '">' + esc(m.MerchantName) + (ps.paused ? '（已暂停）' : '') + '</option>';
+        }).join('');
+        if (curSid && findMerchant(curSid)) sel.value = curSid;
+        var activeM = findMerchant(sel.value) || st.merchants[0];
+        if (activeM) {
+          var ps = Engine.getMerchantPauseState(activeM);
+          var warn = document.getElementById('deskPauseWarn');
+          if (ps.paused) {
+            warn.style.display = 'block';
+            warn.textContent = '⚠ 该商户当前' + ps.label + '（' + ps.reason + '），下单将由系统自动拒单';
+          } else {
+            warn.style.display = 'none';
+          }
+          document.getElementById('deskQuickChips').innerHTML = (activeM.MenuItems || []).map(function (it) {
+            var dis = Engine.isItemDisabled(activeM, it.name);
+            return '<button type="button" class="chip' + (dis ? ' disabled-item' : '') + '" ' +
+              (dis ? 'disabled' : 'data-quick-name="' + esc(it.name) + '" data-quick-price="' + yuan(it.price_fen) + '"') + '>' +
+              esc(it.name) + ' ¥' + yuan(it.price_fen) + (dis ? '(已下架)' : '') + '</button>';
+          }).join('');
+        }
+
+        renderDeskCart();
+
+        // 实时订单列表
+        var oBox = document.getElementById('deskOrderList');
+        oBox.innerHTML = st.orders.slice(0, 25).map(function (o) {
+          var itemsStr = o.items.map(function (it) { return esc(it.name) + '×' + it.amount; }).join('、');
+          var canCancel = o.status === 'Pending' || o.status === 'Accepted';
+          var rfFen = Number(o.refund_required_fen || 0);
+          var needsRf = (o.status === 'Rejected' || o.status === 'Cancelled' || rfFen > 0);
+          var rfShow = rfFen > 0 ? rfFen : o.total_amount_fen;
+          var rfHtml = '';
+          if (needsRf && rfShow > 0) {
+            rfHtml = o.refund_confirmed_at > 0
+              ? '<span class="badge b-RefundDone">已退清</span>'
+              : '<span class="badge b-RefundWait">待退¥' + yuan(rfShow) + '</span> <button type="button" class="btn btn-sm btn-orange" data-refund-sn="' + esc(o.order_sn) + '">确认已退款</button>';
+          }
+          var splitBadge = o.split_total > 1 ? '<span class="badge b-Split">合单' + o.split_index + '/' + o.split_total + '</span>' : '';
+          var readyBadge = (o.status === 'Accepted' && o.ready_at > 0) ? '<span class="badge b-Ready">已出餐</span>' : '';
+          var ageNote = '';
+          if (o.status === 'Accepted') {
+            var age = Engine.unixNow() - Number(o.accepted_at || o.created_at);
+            if (age > Engine.CANCEL_WINDOW_SEC) ageNote = '<span style="color:#b45309;">超5分钟(禁前台取消)</span>';
+          }
+          return '<div class="order-card ' + esc(o.status) + '">' +
+            '<div class="order-top">' +
+            '<span class="row" style="gap:4px;"><span class="seat-badge">' + esc(o.computer_name) + '</span>' + esc(o.merchant_name) + splitBadge + '</span>' +
+            '<span class="row" style="gap:4px;"><b>¥' + yuan(o.total_amount_fen) + '</b><span class="badge b-' + esc(o.status) + '">' + statusText(o.status) + '</span>' + readyBadge + '</span>' +
+            '</div>' +
+            '<div class="order-items">' + itemsStr + '</div>' +
+            '<div class="order-meta">' +
+            '<span>' + esc(o.order_sn) + '</span>' +
+            '<span>' + esc(Engine.beijingParts(o.created_at).timeStr) + '</span>' +
+            (o.reject_reason ? '<span style="color:#dc2626;font-weight:600;">拒单:' + esc(o.reject_reason) + '</span>' : '') +
+            (o.cancel_reason ? '<span style="color:#475569;font-weight:600;">取消:' + esc(o.cancel_reason) + '</span>' : '') +
+            ageNote +
+            '</div>' +
+            ((canCancel || rfHtml) ? '<div class="order-actions">' +
+              (canCancel ? '<button type="button" class="btn btn-sm btn-red" data-desk-cancel="' + esc(o.order_sn) + '">取消订单</button>' : '') +
+              rfHtml + '</div>' : '') +
+            '</div>';
+        }).join('') || '<div class="empty">暂无订单</div>';
+      }
+
+      function renderDeskCart() {
+        var box = document.getElementById('deskCartList');
+        var btn = document.getElementById('btnDeskSubmit');
+        if (deskCart.length === 0) {
+          box.innerHTML = '<span style="color:#64748b;font-size:11.5px;">购物车为空，点击上方快捷菜品或手动输入加入</span>';
+          btn.textContent = '确认收款并发送 ¥0.00';
+          return;
+        }
+        var total = 0;
+        box.innerHTML = deskCart.map(function (it, idx) {
+          var sub = it.unit_price_fen * it.amount;
+          total += sub;
+          return '<div class="row" style="justify-content:space-between;padding:2px 0;">' +
+            '<span>' + esc(it.name) + ' × ' + it.amount + '</span>' +
+            '<span><b>¥' + yuan(sub) + '</b> <button type="button" class="btn btn-sm btn-gray" data-del-cart="' + idx + '">删</button></span></div>';
+        }).join('');
+        btn.textContent = '确认收款并发送 ¥' + yuan(total);
+      }
+
+      /** 渲染左栏：顾客扫码菜单 */
+      function renderMenu() {
+        var st = sandbox.getState();
+        var seat = document.getElementById('menuSeatInp').value.trim() || '8号桌';
+        document.getElementById('menuSeatPill').textContent = '桌号：' + seat;
+
+        var stCard = document.getElementById('menuStatusCard');
+        var ordView = document.getElementById('menuOrderView');
+        if (trackingPreorderSn) {
+          var psRes = sandbox.getPublicOrderStatus(trackingPreorderSn);
+          if (psRes.ok) {
+            stCard.style.display = 'block';
+            ordView.style.display = 'none';
+            var stage = psRes.stage;
+            var headline = '已提交，等待吧台收款确认';
+            var cls = ['active', '', '', ''];
+            if (stage === 'Pending') { headline = '吧台已收款，等待后厨接单'; cls = ['done', 'active', '', '']; }
+            else if (stage === 'Accepted') { headline = '商户已接单，制作中（约 ' + (psRes.estimated_prep_minutes || 15) + ' 分钟）'; cls = ['done', 'done', 'active', '']; }
+            else if (stage === 'Ready') { headline = '餐品已出餐！请自提或等待配送'; cls = ['done', 'done', 'done', 'done']; }
+            else if (stage === 'Rejected') { headline = '商户已拒单：' + (psRes.reject_reason || ''); cls = ['done', 'err', '', '']; }
+            else if (stage === 'Cancelled') { headline = '订单已取消：' + (psRes.cancel_reason || ''); cls = ['err', '', '', '']; }
+            else if (stage === 'Dismissed') { headline = '未付款预点单已被吧台作废'; cls = ['err', '', '', '']; }
+            document.getElementById('menuStHeadline').textContent = headline;
+            document.getElementById('menuStSn').textContent = psRes.order_sn || trackingPreorderSn;
+            var labels = ['1.待收款', '2.待接单', '3.制作中', '4.已出餐'];
+            document.getElementById('menuStSteps').innerHTML = labels.map(function (lb, i) {
+              return '<div class="p-step ' + cls[i] + '">' + lb + '</div>';
+            }).join('');
+            document.getElementById('menuStDetail').innerHTML =
+              '合作商户：<b>' + esc(psRes.merchant_name) + '</b><br/>' +
+              '桌号：<b>' + esc(psRes.computer_name) + '</b> ｜ 金额：<b>¥' + yuan(psRes.total_amount_fen) + '</b>' +
+              (stage === 'AwaitingPay' ? '<br/><span style="color:#b45309;font-weight:600;">提示：请切换到「前台手工点单台」点击「已收款·推后厨」，观察进度条自动推进！</span>' : '');
+            return;
+          }
+        }
+
+        stCard.style.display = 'none';
+        ordView.style.display = 'block';
+        if (!findMerchant(activeMenuStoreId) && st.merchants.length > 0) activeMenuStoreId = st.merchants[0].TargetStoreId;
+        document.getElementById('menuMerchantTabs').innerHTML = st.merchants.map(function (m) {
+          var p = Engine.getMerchantPauseState(m);
+          var isAct = m.TargetStoreId === activeMenuStoreId;
+          return '<button type="button" class="chip" style="' + (isAct ? 'background:#0d9488;color:#fff;border-color:#0d9488;' : '') + '" data-menu-sid="' + esc(m.TargetStoreId) + '">' +
+            esc(m.MerchantName) + (p.paused ? '(暂停)' : '') + '</button>';
+        }).join('');
+
+        var curM = findMerchant(activeMenuStoreId);
+        var dishBox = document.getElementById('menuDishList');
+        if (!curM) {
+          dishBox.innerHTML = '<div class="empty">暂无合作商户</div>';
+          return;
+        }
+        var mPause = Engine.getMerchantPauseState(curM);
+        dishBox.innerHTML = (mPause.paused ? '<div style="color:#991b1b;background:#fee2e2;padding:6px 8px;border-radius:6px;font-size:11.5px;margin:4px 0;">当前商户暂停接单：' + esc(mPause.reason) + '</div>' : '') +
+          (curM.MenuItems || []).map(function (it) {
+            var dis = Engine.isItemDisabled(curM, it.name);
+            var key = curM.TargetStoreId + '|' + it.name;
+            var qty = menuCart[key] ? menuCart[key].amount : 0;
+            return '<div class="dish-row">' +
+              '<div><div style="font-weight:600;' + (dis ? 'text-decoration:line-through;color:#94a3b8;' : '') + '">' + esc(it.name) + (dis ? '（已售罄）' : '') + '</div>' +
+              '<div style="color:#c2410c;font-weight:700;">¥' + yuan(it.price_fen) + '</div></div>' +
+              '<div class="row" style="gap:5px;">' +
+              (qty > 0 ? '<button type="button" class="qty-circle" data-menu-dec="' + esc(it.name) + '">-</button><b>' + qty + '</b>' : '') +
+              '<button type="button" class="qty-circle plus" ' + (dis || mPause.paused ? 'disabled' : 'data-menu-inc="' + esc(it.name) + '"') + '>+</button>' +
+              '</div></div>';
+          }).join('');
+
+        var totalQty = 0, totalFen = 0;
+        Object.keys(menuCart).forEach(function (k) {
+          totalQty += menuCart[k].amount;
+          totalFen += menuCart[k].price_fen * menuCart[k].amount;
+        });
+        document.getElementById('menuCartQty').textContent = totalQty + ' 件';
+        document.getElementById('menuCartTotal').textContent = yuan(totalFen);
+        document.getElementById('btnMenuSubmit').disabled = totalQty === 0 || mPause.paused;
+      }
+
+      /** 渲染中栏：合作商户接单台 */
+      function renderMerchant() {
+        var st = sandbox.getState();
+        if (!findMerchant(activeMchStoreId) && st.merchants.length > 0) activeMchStoreId = st.merchants[0].TargetStoreId;
+        var sel = document.getElementById('mchStoreSel');
+        sel.innerHTML = st.merchants.map(function (m) {
+          var pend = st.orders.filter(function (o) { return o.target_store_id === m.TargetStoreId && o.status === 'Pending'; }).length;
+          return '<option value="' + esc(m.TargetStoreId) + '">' + esc(m.MerchantName) + (pend > 0 ? (' [' + pend + '单待接]') : '') + '</option>';
+        }).join('');
+        sel.value = activeMchStoreId;
+
+        var m = findMerchant(activeMchStoreId);
+        var pauseBadge = document.getElementById('mchPauseBadge');
+        var btnPause = document.getElementById('btnMchPause');
+        var delBadge = document.getElementById('mchDeliveryBadge');
+        if (m) {
+          delBadge.textContent = '约定：' + (m.DeliveryMethod || '商户配送');
+          var ps = Engine.getMerchantPauseState(m);
+          if (ps.paused) {
+            pauseBadge.className = 'badge b-Paused';
+            pauseBadge.textContent = ps.label;
+            btnPause.textContent = '恢复接单';
+            btnPause.className = 'btn btn-sm btn-green';
+          } else {
+            pauseBadge.className = 'badge b-Online';
+            pauseBadge.textContent = '正常接单中';
+            btnPause.textContent = '暂停接单';
+            btnPause.className = 'btn btn-sm btn-red';
+          }
+        }
+
+        var showReady = document.getElementById('chkMchReady').checked;
+        var list = st.orders.filter(function (o) { return o.target_store_id === activeMchStoreId; });
+        var box = document.getElementById('mchOrderList');
+        if (list.length === 0) {
+          box.innerHTML = '<div class="empty">当前商户暂无订单</div>';
+          return;
+        }
+        box.innerHTML = list.map(function (o) {
+          var isTerm = o.status === 'Accepted' || o.status === 'Rejected' || o.status === 'Cancelled';
+          var itemsHtml = o.items.map(function (it) { return esc(it.name) + ' × ' + it.amount; }).join('、');
+          return '<div class="order-card ' + esc(o.status) + '">' +
+            '<div class="order-top">' +
+            '<span class="row" style="gap:5px;"><span class="seat-badge">' + esc(o.computer_name) + '</span>' +
+            '<span class="prep-badge">约' + esc(o.estimated_prep_minutes || 15) + '分</span></span>' +
+            '<span class="row" style="gap:5px;"><b>¥' + yuan(o.total_amount_fen) + '</b><span class="badge b-' + esc(o.status) + '">' + statusText(o.status) + '</span></span>' +
+            '</div>' +
+            '<div class="order-items">' + itemsHtml + '</div>' +
+            '<div class="order-meta">' +
+            '<span>' + esc(o.order_sn) + '</span>' +
+            '<span>' + esc(Engine.beijingParts(o.created_at).timeStr) + '</span>' +
+            (o.remark ? '<span>备注:' + esc(o.remark) + '</span>' : '') +
+            (o.reject_reason ? '<span style="color:#dc2626;font-weight:600;">拒单:' + esc(o.reject_reason) + '</span>' : '') +
+            (o.status === 'Cancelled' ? '<span style="color:#9f1239;font-weight:700;">' + (o.was_accepted ? '⚠ 已取消(停止制作)' : '前台已取消') + ':' + esc(o.cancel_reason) + '</span>' : '') +
+            '</div>' +
+            '<div class="order-actions">' +
+            '<button type="button" class="btn btn-sm btn-green" ' + (isTerm ? 'disabled' : 'data-mch-accept="' + esc(o.order_sn) + '"') + '>立即接单</button>' +
+            '<button type="button" class="btn btn-sm btn-red" ' + (isTerm ? 'disabled' : 'data-mch-reject="' + esc(o.order_sn) + '"') + '>拒单</button>' +
+            '<button type="button" class="btn btn-sm btn-teal" data-mch-receipt="' + esc(o.order_sn) + '">预览小票</button>' +
+            (showReady && o.status === 'Accepted'
+              ? (o.ready_at > 0
+                ? '<button type="button" class="btn btn-sm btn-gray" disabled>已通知出餐</button>'
+                : '<button type="button" class="btn btn-sm btn-orange" data-mch-ready="' + esc(o.order_sn) + '">已出餐(通知自提)</button>')
+              : '') +
+            '</div></div>';
+        }).join('');
+      }
+
+      /** 渲染右栏：老板总控后台 */
+      function renderAdmin() {
+        var st = sandbox.getState();
+        var curMonth = Engine.beijingParts().monthStr;
+        document.getElementById('admMonthBadge').textContent = '账期：' + curMonth;
+
+        var allStl = sandbox.computeSettlement(st.orders, null);
+        var pendCnt = st.orders.filter(function (o) { return o.status === 'Pending'; }).length;
+        var badCnt = st.orders.filter(function (o) { return o.status === 'Rejected' || o.status === 'Cancelled'; }).length;
+        document.getElementById('kpiTotal').textContent = st.orders.length;
+        document.getElementById('kpiGross').textContent = yuan(allStl.totals.gross_amount_fen);
+        document.getElementById('kpiPending').textContent = pendCnt;
+        document.getElementById('kpiBad').textContent = badCnt;
+
+        document.getElementById('ovMerchantBody').innerHTML = allStl.by_merchant.map(function (m) {
+          return '<tr><td><b>' + esc(m.merchant_name) + '</b></td><td>' + m.accepted_count + '</td><td>¥' + yuan(m.gross_amount_fen) + '</td>' +
+            '<td>' + esc(m.commission_label) + '</td><td style="color:#dc2626;">-¥' + yuan(m.commission_amount_fen) + '</td>' +
+            '<td style="color:#15803d;font-weight:700;">¥' + yuan(m.net_settlement_fen) + '</td></tr>';
+        }).join('') || '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无已接单数据</td></tr>';
+
+        document.getElementById('ovOnlineBody').innerHTML =
+          '<tr><td>前台收银/平板</td><td><span class="badge b-Split">frontdesk</span></td><td>store_front_01</td><td>WS + HTTP</td></tr>' +
+          st.merchants.map(function (m) {
+            var ps = Engine.getMerchantPauseState(m);
+            return '<tr><td>' + esc(m.MerchantName) + '</td><td><span class="badge b-RefundWait">merchant</span></td><td>' + esc(m.TargetStoreId) + '</td>' +
+              '<td>' + (ps.paused ? '<span class="badge b-Paused">暂停接单</span>' : '<span class="badge b-Online">在线</span>') + '</td></tr>';
+          }).join('');
+
+        // 规则与菜品上下架卡片
+        document.getElementById('admRulesList').innerHTML = st.merchants.map(function (m) {
+          var ps = Engine.getMerchantPauseState(m);
+          var cType = m.CommissionType;
+          var cVal = cType === 'per_order' ? m.CommissionPerOrderYuan : (cType === 'percent' ? m.CommissionRate : 0);
+          return '<div class="card">' +
+            '<div class="sec-title">' +
+            '<span>' + esc(m.MerchantName) + ' <small style="color:#64748b;font-weight:400;">(' + esc(m.TargetStoreId) + ' · ' + esc(m.DeliveryMethod) + ')</small></span>' +
+            (ps.paused ? '<button type="button" class="btn btn-sm btn-green" data-adm-resume="' + esc(m.TargetStoreId) + '">恢复接单</button>' : '<span class="badge b-Online">接单中</span>') +
+            '</div>' +
+            '<div class="row" style="margin-bottom:7px;">' +
+            '<span style="font-size:11.5px;color:#475569;">抽成规则：</span>' +
+            '<select class="select" data-comm-type="' + esc(m.TargetStoreId) + '">' +
+            '<option value="percent"' + (cType === 'percent' ? ' selected' : '') + '>百分比 (%)</option>' +
+            '<option value="per_order"' + (cType === 'per_order' ? ' selected' : '') + '>每单固定 (元)</option>' +
+            '<option value="cost_price"' + (cType === 'cost_price' ? ' selected' : '') + '>供货底价差额</option>' +
+            '</select>' +
+            '<input class="input" type="number" step="0.5" min="0" style="width:68px;" value="' + esc(cVal) + '" data-comm-val="' + esc(m.TargetStoreId) + '"' + (cType === 'cost_price' ? ' disabled' : '') + ' />' +
+            '<button type="button" class="btn btn-sm" data-comm-save="' + esc(m.TargetStoreId) + '">保存(仅新单生效)</button>' +
+            '</div>' +
+            '<div style="font-size:11px;color:#64748b;margin-bottom:4px;">点击菜品切换「在售 / 已下架」（实时拦截前台与扫码点单）：</div>' +
+            '<div class="chips">' + (m.MenuItems || []).map(function (it) {
+              var dis = Engine.isItemDisabled(m, it.name);
+              var costTip = it.cost_fen > 0 ? (' / 底¥' + yuan(it.cost_fen)) : '';
+              return '<button type="button" class="chip ' + (dis ? 'disabled-item' : 'on-sale') + '" data-toggle-sid="' + esc(m.TargetStoreId) + '" data-toggle-dish="' + esc(it.name) + '">' +
+                esc(it.name) + ' ¥' + yuan(it.price_fen) + costTip + (dis ? ' [已下架]' : ' [在售]') + '</button>';
+            }).join('') + '</div></div>';
+        }).join('');
+
+        // 月度对账筛选与结算
+        var fm = document.getElementById('fltMerchant');
+        var curFm = fm.value;
+        fm.innerHTML = '<option value="">全部商户</option>' + st.merchants.map(function (m) {
+          return '<option value="' + esc(m.TargetStoreId) + '">' + esc(m.MerchantName) + '</option>';
+        }).join('');
+        if (curFm && findMerchant(curFm)) fm.value = curFm;
+
+        var fStatus = document.getElementById('fltStatus').value;
+        var filtered = st.orders.filter(function (o) {
+          if (fm.value && o.target_store_id !== fm.value) return false;
+          if (fStatus && o.status !== fStatus) return false;
+          return true;
+        });
+
+        var ovType = document.getElementById('fltCommType').value;
+        var ovVal = document.getElementById('fltCommVal').value.trim();
+        var overrideSpec = null;
+        if (ovType && ovVal !== '') {
+          overrideSpec = { type: ovType, rate: ovType === 'percent' ? Number(ovVal) : 0, perOrderYuan: ovType === 'per_order' ? Number(ovVal) : 0 };
+        }
+        var stl = sandbox.computeSettlement(filtered, overrideSpec);
+        document.getElementById('stlGross').textContent = yuan(stl.totals.gross_amount_fen);
+        document.getElementById('stlCount').textContent = stl.totals.accepted_count;
+        document.getElementById('stlComm').textContent = yuan(stl.totals.commission_amount_fen);
+        document.getElementById('stlNet').textContent = yuan(stl.totals.net_settlement_fen);
+
+        document.getElementById('stlMerchantBody').innerHTML = stl.by_merchant.map(function (m) {
+          var settled = m.settled_record && m.settled_record.settled;
+          return '<tr><td><b>' + esc(m.merchant_name) + '</b></td><td>' + m.accepted_count + '</td><td>¥' + yuan(m.gross_amount_fen) + '</td>' +
+            '<td>' + esc(m.commission_label) + '</td><td style="color:#dc2626;">-¥' + yuan(m.commission_amount_fen) + '</td>' +
+            '<td style="color:#15803d;font-weight:700;">¥' + yuan(m.net_settlement_fen) + '</td>' +
+            '<td style="white-space:nowrap;">' + (settled
+              ? '<span class="badge b-Online">已结清</span> <button type="button" class="btn btn-sm btn-gray" data-settle-sid="' + esc(m.store_id) + '" data-settle-val="0">撤销</button>'
+              : '<button type="button" class="btn btn-sm btn-green" data-settle-sid="' + esc(m.store_id) + '" data-settle-val="1" data-settle-fen="' + m.net_settlement_fen + '">标记结清</button>') +
+            '</td></tr>';
+        }).join('') || '<tr><td colspan="7" style="text-align:center;color:#64748b;">暂无结算记录</td></tr>';
+
+        var dishes = sandbox.computeDishStats(filtered).slice(0, 6);
+        document.getElementById('stlDishChips').innerHTML = dishes.map(function (d) {
+          return '<span class="chip">' + esc(d.name) + ' ×' + d.qty + '（¥' + yuan(d.amount_fen) + '）</span>';
+        }).join('') || '<span style="color:#64748b;font-size:11.5px;">暂无已接单菜品</span>';
+
+        document.getElementById('stlOrdersBody').innerHTML = filtered.slice(0, 40).map(function (o) {
+          var rfNote = '';
+          if (o.status === 'Rejected' || o.status === 'Cancelled' || o.refund_required_fen > 0) {
+            rfNote = o.refund_confirmed_at > 0 ? '<br/><span class="badge b-RefundDone">已退清</span>' : '<br/><span class="badge b-RefundWait">待退款</span>';
+          }
+          var op = (o.status === 'Pending' || o.status === 'Accepted')
+            ? '<button type="button" class="btn btn-sm btn-red" data-adm-cancel="' + esc(o.order_sn) + '">冲正取消</button>'
+            : '-';
+          return '<tr><td style="white-space:nowrap;">' + esc(Engine.beijingParts(o.created_at).timeStr) + '</td>' +
+            '<td><b>' + esc(o.computer_name) + '</b><br/><small style="color:#64748b;">' + esc(o.merchant_name) + '</small></td>' +
+            '<td>' + esc(o.items.map(function (it) { return it.name + '×' + it.amount; }).join('、')) + '</td>' +
+            '<td><b>¥' + yuan(o.total_amount_fen) + '</b></td>' +
+            '<td><span class="badge b-' + esc(o.status) + '">' + statusText(o.status) + '</span>' + rfNote + '</td>' +
+            '<td>' + op + '</td></tr>';
+        }).join('') || '<tr><td colspan="6" style="text-align:center;color:#64748b;">暂无匹配订单</td></tr>';
+
+        // 协议事件流
+        document.getElementById('protoLogList').innerHTML = st.protocolLogs.map(function (l) {
+          var cls = '';
+          if (l.type.indexOf('status') >= 0) cls = 'status';
+          else if (l.type.indexOf('cancel') >= 0) cls = 'cancel';
+          else if (l.type.indexOf('config') >= 0 || l.type.indexOf('pause') >= 0) cls = 'config';
+          else if (l.type.indexOf('ready') >= 0) cls = 'ready';
+          return '<div class="proto-item ' + cls + '">' +
+            '<div class="row" style="justify-content:space-between;margin-bottom:2px;">' +
+            '<span class="proto-code">' + esc(l.type) + '</span>' +
+            '<span style="font-size:10.5px;color:#64748b;">' + esc(Engine.beijingParts(l.ts).timeStr) + '</span></div>' +
+            '<div style="color:#334155;"><b>' + esc(l.from) + '</b> → <b>' + esc(l.to) + '</b>：' + esc(l.summary) + '</div></div>';
+        }).join('');
+      }
+
+      function renderAll() {
+        renderDesk();
+        renderMenu();
+        renderMerchant();
+        renderAdmin();
+      }
+
+      /** 监听沙盒状态变更与跨标签页联动 */
+      sandbox.onChange(function (evt) {
+        if (evt.type === 'order_new' && !evt.remote) {
+          var o = sandbox.getState().orders[0];
+          if (o && document.getElementById('chkMchAutoAccept').checked && o.target_store_id === activeMchStoreId && o.status === 'Pending') {
+            autoAcceptTimers[o.order_sn] = setTimeout(function () {
+              delete autoAcceptTimers[o.order_sn];
+              var r = sandbox.merchantRespond(o.order_sn, 'Accepted', '');
+              if (r.ok) { toast('已自动接单：' + o.order_sn, 'ok'); playTone([587, 784], 0.12); }
+            }, 3000);
+          }
+        }
+        if (evt.type === 'order_cancelled' && evt.detail) {
+          var banner = document.getElementById('mchCancelBanner');
+          document.getElementById('mchCancelText').textContent = (evt.detail.was_accepted ? '⚠ 紧急停单：已接单 ' : '前台已取消待接单 ') +
+            evt.detail.order_sn + '（' + evt.detail.reason + '）';
+          banner.classList.add('show');
+          playTone([880, 587, 392, 880, 587, 392], 0.12);
+          speakTts('紧急停单，订单已取消，请停止制作');
+        }
+        renderAll();
+      });
+
+      /* ===== 事件绑定（全部使用事件委托避免字符串拼接注入） ===== */
+      document.getElementById('deskMerchantSel').onchange = function () { deskCart = []; renderDesk(); };
+      document.getElementById('deskQuickChips').addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-quick-name]');
+        if (!btn) return;
+        document.getElementById('deskItemName').value = btn.getAttribute('data-quick-name');
+        document.getElementById('deskPrice').value = btn.getAttribute('data-quick-price');
+        document.getElementById('deskQty').focus();
+      });
+      document.getElementById('btnDeskAdd').onclick = function () {
+        var name = document.getElementById('deskItemName').value.trim();
+        var flavor = document.getElementById('deskFlavor').value.trim();
+        var qty = Math.max(1, parseInt(document.getElementById('deskQty').value, 10) || 1);
+        var priceYuan = Number(document.getElementById('deskPrice').value);
+        if (!name || !Number.isFinite(priceYuan) || priceYuan < 0) { toast('请填写菜名与合法单价', 'warn'); return; }
+        var m = findMerchant(document.getElementById('deskMerchantSel').value);
+        if (Engine.isItemDisabled(m, name)) { toast('该菜品已下架沽清，禁止加购', 'err'); return; }
+        deskCart.push({ name: flavor ? (name + ' [' + flavor + ']') : name, amount: qty, unit_price_fen: Math.round(priceYuan * 100) });
+        document.getElementById('deskItemName').value = '';
+        document.getElementById('deskFlavor').value = '';
+        document.getElementById('deskQty').value = '1';
+        renderDeskCart();
+      };
+      document.getElementById('deskCartList').addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-del-cart]');
+        if (!btn) return;
+        deskCart.splice(parseInt(btn.getAttribute('data-del-cart'), 10), 1);
+        renderDeskCart();
+      });
+      document.getElementById('btnDeskSubmit').onclick = function () {
+        var sid = document.getElementById('deskMerchantSel').value;
+        var res = sandbox.submitFrontdeskOrder({
+          target_store_id: sid,
+          computer_name: document.getElementById('deskSeatInp').value.trim() || '吧台',
+          items: deskCart,
+          remark: document.getElementById('deskRemark').value.trim()
+        });
+        if (!res.ok) { toast(res.error, 'err'); return; }
+        deskCart = [];
+        document.getElementById('deskRemark').value = '';
+        activeMchStoreId = sid;
+        if (res.autoRejected) {
+          toast('商户暂停接单，订单已自动拒单并生成待退款记录', 'warn');
+          playTone([440, 311], 0.16);
+        } else {
+          toast('下单成功，已推送至「' + res.order.merchant_name + '」', 'ok');
+          playTone([660, 880, 1100], 0.12);
+          speakTts('来新单啦，' + res.order.computer_name);
+        }
+        renderAll();
+      };
+
+      document.getElementById('leftDeskView').addEventListener('click', function (e) {
+        var poC = e.target.closest('[data-po-confirm]');
+        if (poC) {
+          var r = sandbox.confirmPreorder(poC.getAttribute('data-po-confirm'));
+          if (r.ok) {
+            activeMchStoreId = r.order.target_store_id;
+            toast(r.autoRejected ? '商户暂停中，已自动拒单' : '已确认收款并推送至后厨！', r.autoRejected ? 'warn' : 'ok');
+            playTone([660, 880, 1100], 0.12);
+          } else toast(r.error, 'err');
+          return;
+        }
+        var poD = e.target.closest('[data-po-dismiss]');
+        if (poD) { sandbox.dismissPreorder(poD.getAttribute('data-po-dismiss')); toast('已作废未付款预点单', 'warn'); return; }
+
+        var rfBtn = e.target.closest('[data-refund-sn]');
+        if (rfBtn) {
+          var rr = sandbox.confirmRefund(rfBtn.getAttribute('data-refund-sn'), '吧台演示员');
+          if (rr.ok) toast('已完成顾客退款核销闭环！', 'ok');
+          return;
+        }
+        var cBtn = e.target.closest('[data-desk-cancel]');
+        if (cBtn) {
+          var sn = cBtn.getAttribute('data-desk-cancel');
+          openActionModal({
+            title: '前台取消订单（' + sn + '）',
+            descHtml: '若商户已接单超过 5 分钟，系统将触发内控防舞弊锁拒绝前台单方抹账。',
+            reasons: ['顾客点错了 / 选错菜', '顾客临时离开 / 不点了', '重复下单', '超时未接取消'],
+            onConfirm: function (reason) {
+              var cr = sandbox.cancelOrder(sn, reason, false);
+              if (!cr.ok) toast(cr.error, 'err');
+              else toast('订单已取消，请及时退款并点击「确认已退款」', 'warn');
+            }
+          });
+        }
+      });
+
+      /* 顾客菜单交互 */
+      document.getElementById('menuSeatInp').oninput = function () {
+        document.getElementById('menuSeatPill').textContent = '桌号：' + (this.value.trim() || '未填');
+      };
+      document.getElementById('leftMenuView').addEventListener('click', function (e) {
+        var tab = e.target.closest('[data-menu-sid]');
+        if (tab) {
+          activeMenuStoreId = tab.getAttribute('data-menu-sid');
+          menuCart = {};
+          renderMenu();
+          return;
+        }
+        var inc = e.target.closest('[data-menu-inc]');
+        if (inc) {
+          var dName = inc.getAttribute('data-menu-inc');
+          var m = findMerchant(activeMenuStoreId);
+          var def = m && m.MenuItems.find(function (x) { return x.name === dName; });
+          if (!def) return;
+          var key = activeMenuStoreId + '|' + dName;
+          if (!menuCart[key]) menuCart[key] = { name: dName, price_fen: def.price_fen, amount: 1 };
+          else menuCart[key].amount++;
+          renderMenu();
+          return;
+        }
+        var dec = e.target.closest('[data-menu-dec]');
+        if (dec) {
+          var k = activeMenuStoreId + '|' + dec.getAttribute('data-menu-dec');
+          if (menuCart[k]) {
+            menuCart[k].amount--;
+            if (menuCart[k].amount <= 0) delete menuCart[k];
+          }
+          renderMenu();
+        }
+      });
+      document.getElementById('btnMenuSubmit').onclick = function () {
+        var items = Object.keys(menuCart).map(function (k) { return { name: menuCart[k].name, amount: menuCart[k].amount }; });
+        var res = sandbox.submitPreorder({
+          target_store_id: activeMenuStoreId,
+          computer_name: document.getElementById('menuSeatInp').value.trim() || '8号桌',
+          items: items,
+          remark: document.getElementById('menuRemarkInp').value.trim()
+        });
+        if (!res.ok) { toast(res.error, 'err'); return; }
+        menuCart = {};
+        document.getElementById('menuRemarkInp').value = '';
+        trackingPreorderSn = res.preorder.preorder_id;
+        toast('预点单已提交！请在前台点击「已收款·推后厨」体验联动', 'ok');
+        playTone([523, 659], 0.1);
+        renderMenu();
+      };
+      document.getElementById('btnMenuNewOrder').onclick = function () {
+        trackingPreorderSn = '';
+        renderMenu();
+      };
+
+      /* 商户端交互 */
+      document.getElementById('mchStoreSel').onchange = function () { activeMchStoreId = this.value; renderMerchant(); };
+      document.getElementById('btnMchTestAudio').onclick = function () { playTone([660, 880, 1100], 0.14); speakTts('CrossStoreRelay 语音提醒测试正常'); };
+      document.getElementById('chkMchReady').onchange = renderMerchant;
+      document.getElementById('btnCloseMchBanner').onclick = function () { document.getElementById('mchCancelBanner').classList.remove('show'); };
+      document.getElementById('btnMchPause').onclick = function () {
+        var m = findMerchant(activeMchStoreId);
+        if (!m) return;
+        var ps = Engine.getMerchantPauseState(m);
+        if (ps.paused) {
+          sandbox.setMerchantPause(activeMchStoreId, 'open', 0, '');
+          toast('已恢复「' + m.MerchantName + '」正常接单', 'ok');
+          return;
+        }
+        openActionModal({
+          title: '暂停接单 — ' + m.MerchantName,
+          descHtml: '暂停期间新订单将由云端自动拒单并通知前台退款，不响铃打扰后厨。',
+          isPause: true,
+          reasons: ['高峰期繁忙，暂不接单', '后厨备餐积压', '今日已打烊'],
+          onConfirm: function (reason, pMode, mins) {
+            sandbox.setMerchantPause(activeMchStoreId, pMode, mins, reason);
+            toast('已设置暂停接单，前台已实时收到通知', 'warn');
+          }
+        });
+      };
+      document.getElementById('mchOrderList').addEventListener('click', function (e) {
+        var acc = e.target.closest('[data-mch-accept]');
+        if (acc) {
+          var r = sandbox.merchantRespond(acc.getAttribute('data-mch-accept'), 'Accepted', '');
+          if (r.ok) { playTone([587, 784], 0.12); toast('已接单并回传 ACK 给前台', 'ok'); }
+          else toast(r.error, 'err');
+          return;
+        }
+        var rej = e.target.closest('[data-mch-reject]');
+        if (rej) {
+          var sn = rej.getAttribute('data-mch-reject');
+          openActionModal({
+            title: '选择拒单原因（' + sn + '）',
+            descHtml: '拒单后前台将立即收到提醒并显示「待退顾客」核销标签。',
+            reasons: ['食材售罄', '后厨繁忙暂无法出餐', '已打烊/暂停接单', '该口味暂缺'],
+            onConfirm: function (reason) {
+              var rr = sandbox.merchantRespond(sn, 'Rejected', reason);
+              if (rr.ok) { playTone([392, 294], 0.16); toast('已拒单：' + reason, 'warn'); }
+            }
+          });
+          return;
+        }
+        var recBtn = e.target.closest('[data-mch-receipt]');
+        if (recBtn) {
+          var o = sandbox.getState().orders.find(function (x) { return x.order_sn === recBtn.getAttribute('data-mch-receipt'); });
+          if (o) openReceipt(o);
+          return;
+        }
+        var rdy = e.target.closest('[data-mch-ready]');
+        if (rdy) {
+          sandbox.merchantMarkReady(rdy.getAttribute('data-mch-ready'));
+          playTone([523, 659, 784], 0.1);
+          toast('已通知前台与顾客：餐品已出餐！', 'ok');
+        }
+      });
+
+      /* 老板总控交互 */
+      document.getElementById('admRulesList').addEventListener('change', function (e) {
+        var ct = e.target.closest('[data-comm-type]');
+        if (!ct) return;
+        var sid = ct.getAttribute('data-comm-type');
+        var valInp = document.querySelector('[data-comm-val="' + sid + '"]');
+        if (valInp) valInp.disabled = ct.value === 'cost_price';
+      });
+      document.getElementById('admRulesList').addEventListener('click', function (e) {
+        var tg = e.target.closest('[data-toggle-dish]');
+        if (tg) {
+          var r = sandbox.toggleDishDisabled(tg.getAttribute('data-toggle-sid'), tg.getAttribute('data-toggle-dish'));
+          toast('已' + (r.disabled ? '下架' : '上架') + '「' + tg.getAttribute('data-toggle-dish') + '」，前台与扫码菜单已实时同步', r.disabled ? 'warn' : 'ok');
+          return;
+        }
+        var cs = e.target.closest('[data-comm-save]');
+        if (cs) {
+          var sid = cs.getAttribute('data-comm-save');
+          var tEl = document.querySelector('[data-comm-type="' + sid + '"]');
+          var vEl = document.querySelector('[data-comm-val="' + sid + '"]');
+          sandbox.updateMerchantCommission(sid, tEl.value, vEl.value);
+          toast('新抽成规则已保存！历史订单仍按冻结快照核算', 'ok');
+          return;
+        }
+        var rs = e.target.closest('[data-adm-resume]');
+        if (rs) {
+          sandbox.setMerchantPause(rs.getAttribute('data-adm-resume'), 'open', 0, '');
+          toast('老板已强制恢复该商户接单', 'ok');
+        }
+      });
+
+      document.getElementById('btnAiFillSample').onclick = function () {
+        document.getElementById('aiMenuInput').value = '秘制炸串铺：招牌烤鸡翅 16元、炭烤生蚝 28元、冰镇可乐 5元、招牌鸡排饭 22元';
+      };
+      document.getElementById('btnAiParse').onclick = function () {
+        var res = sandbox.simulateAiParseMenu(document.getElementById('aiMenuInput').value, '');
+        var box = document.getElementById('aiDraftResult');
+        if (!res.ok) { box.innerHTML = '<div style="color:#dc2626;margin-top:6px;font-size:12px;">' + esc(res.error) + '</div>'; return; }
+        lastAiDraft = res.draft;
+        var cfHtml = res.conflicts.length > 0
+          ? '<div style="background:#fef9c3;color:#854d0e;padding:5px 7px;border-radius:6px;margin-top:5px;">⚠ 检测到跨商户重名冲突：' +
+            res.conflicts.map(function (c) { return esc(c.keyword) + ' ↔ ' + esc(c.other_merchant); }).join('；') + '</div>'
+          : '';
+        box.innerHTML = '<div class="ai-draft-box">' +
+          '<b>识别草案：' + esc(res.draft.MerchantName) + '</b>（共 ' + res.draft.MenuItems.length + ' 道菜，自动补充排除词：' + esc(res.draft.ExcludeKeywords.join('、')) + '）' +
+          '<div class="chips" style="margin-top:5px;">' + res.draft.MenuItems.map(function (it) {
+            return '<span class="chip on-sale">' + esc(it.name) + ' ¥' + yuan(it.price_fen) + '</span>';
+          }).join('') + '</div>' + cfHtml +
+          '<div class="row" style="margin-top:7px;"><button type="button" class="btn btn-sm btn-green" id="btnApplyAiDraft">一键应用新增该合作商户</button></div></div>';
+        document.getElementById('btnApplyAiDraft').onclick = function () {
+          var ar = sandbox.addMerchantRule(lastAiDraft);
+          if (ar.ok) {
+            toast('已新增合作商户「' + lastAiDraft.MerchantName + '」，三端已同步生效！', 'ok');
+            box.innerHTML = '';
+            document.getElementById('aiMenuInput').value = '';
+          } else toast(ar.error, 'err');
+        };
+      };
+
+      document.getElementById('fltMerchant').onchange = renderAdmin;
+      document.getElementById('fltStatus').onchange = renderAdmin;
+      document.getElementById('fltCommType').onchange = function () {
+        var inp = document.getElementById('fltCommVal');
+        inp.disabled = !this.value;
+        if (!this.value) inp.value = '';
+        renderAdmin();
+      };
+      document.getElementById('fltCommVal').oninput = renderAdmin;
+      document.getElementById('btnExportCsv').onclick = function () {
+        var st = sandbox.getState();
+        var fm = document.getElementById('fltMerchant').value;
+        var fs = document.getElementById('fltStatus').value;
+        var filtered = st.orders.filter(function (o) { return (!fm || o.target_store_id === fm) && (!fs || o.status === fs); });
+        var ovType = document.getElementById('fltCommType').value;
+        var ovVal = document.getElementById('fltCommVal').value.trim();
+        var spec = (ovType && ovVal !== '') ? { type: ovType, rate: ovType === 'percent' ? Number(ovVal) : 0, perOrderYuan: ovType === 'per_order' ? Number(ovVal) : 0 } : null;
+        var stl = sandbox.computeSettlement(filtered, spec);
+        var csv = sandbox.buildCsvString(filtered, stl, Engine.beijingParts().monthStr);
+        var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'CrossStoreRelay_演示对账单_' + Engine.beijingParts().monthStr + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast('已导出演示对账单 CSV（含防公式注入转义）', 'ok');
+      };
+
+      document.getElementById('admSettleView').addEventListener('click', function (e) {
+        var sb = e.target.closest('[data-settle-sid]');
+        if (sb) {
+          var sid = sb.getAttribute('data-settle-sid');
+          var isSet = sb.getAttribute('data-settle-val') === '1';
+          var fen = parseInt(sb.getAttribute('data-settle-fen') || '0', 10);
+          sandbox.toggleMonthSettled(Engine.beijingParts().monthStr, sid, isSet, fen, '演示微信转账已结清');
+          toast(isSet ? '已标记为本月已结清' : '已撤销结清标记', 'ok');
+          return;
+        }
+        var cb = e.target.closest('[data-adm-cancel]');
+        if (cb) {
+          var sn = cb.getAttribute('data-adm-cancel');
+          openActionModal({
+            title: '老板后台冲正取消（' + sn + '）',
+            descHtml: '老板权限不受前台 5 分钟取消窗限制，取消后自动从结算总额剔除并提醒商户停单。',
+            reasons: ['老板核实冲正取消', '重复记账冲正', '客诉全额退单'],
+            onConfirm: function (reason) {
+              var cr = sandbox.cancelOrder(sn, reason, true);
+              if (cr.ok) toast('已完成老板冲正取消', 'warn');
+              else toast(cr.error, 'err');
+            }
+          });
+        }
+      });
+
+      // 定时检查定时暂停是否到期
+      setInterval(function () { sandbox.expireTimedPauses(); }, 5000);
+
+      applyViewLayout();
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
